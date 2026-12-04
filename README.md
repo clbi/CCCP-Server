@@ -1,11 +1,25 @@
 # CCCP-Server
 
-Central server for [ComplianceCheckerCrossPlatform (CCCP / WinCompliance)](https://github.com/clbi/ComplianceCheckerCrossPlatform-CCCP):
-collects scan reports and SBOMs from computers and Microsoft 365/Entra/Azure tenants, keeps their history and
-shows it in a web interface with dashboards and trends. It matches installed software against known vulnerabilities, tells you
-which machines to patch first and hands those lists to Ansible. See [docs/PLAN.md](docs/PLAN.md).
+**Know where every machine stands, and what to fix first.**
 
-One slim Go binary in a distroless container; the only dependency is PostgreSQL (your own, or Supabase).
+CCCP-Server is the central server for [ComplianceCheckerCrossPlatform (CCCP / WinCompliance)](https://github.com/clbi/ComplianceCheckerCrossPlatform-CCCP).
+Every Windows, Linux and macOS computer and every Microsoft 365, Entra ID and Azure tenant reports in, and you
+get one place that answers the questions security and IT keep getting asked:
+
+- **How secure are we, and is it getting better?** A score for every machine and for the whole estate, with
+  trends over three years and the checks and ISO/IEC 27002 controls that fail most often.
+- **Which vulnerabilities do we actually have?** Installed software and Windows builds are matched against known
+  CVEs, with exploited-in-the-wild (CISA KEV) and the probability of exploitation (EPSS) shown first.
+- **What do we patch first?** Every machine lands in a bucket, *Patch now*, *High*, *Medium* or *Low*, with the
+  reason spelled out. Internet-facing and business-critical machines go first.
+- **Which machines are we missing?** Compare with Active Directory to find machines that never reported or went
+  quiet.
+- **How do we act on it?** Ready-made Ansible inventories per bucket, OS and tag, and alerts in Slack or
+  Mattermost.
+
+It runs where your data should stay: one slim Go binary in a distroless container, with PostgreSQL (your own, or
+Supabase) as the only dependency. It has no agents of its own, no cloud service and no per-device licence, and it
+is open source under AGPL-3.0.
 
 ![Dashboard: estate score, machines with critical and high failures, what to patch first and trends](docs/screenshots/dashboard.png)
 
@@ -25,6 +39,38 @@ One slim Go binary in a distroless container; the only dependency is PostgreSQL 
 </table>
 
 <sub>Screenshots from a demo installation with made-up machines.</sub>
+
+## Use cases
+
+**Monday morning patch meeting.** Open *Priority*, filter on *Patch now* and go through the list: each row says
+why, for example "CVE-2025-59287 (KEV, CVSS 9.8, EPSS 65%)" on the WSUS server. Hand the operations team the
+Ansible inventory for the same filter (`/ansible/inventory.yml?bucket=patch-now`) and run the playbook against it.
+
+**A new exploited vulnerability hits the news.** Search for the CVE under *Vulnerabilities* to see every machine,
+package and version affected and the version that fixes it. Machines that get a known exploited vulnerability
+are posted to the security channel automatically, so nobody has to remember to look.
+
+**ISO 27001 audit or NIS2 evidence.** *Controls* shows every ISO/IEC 27002:2022 control the checks assess, with
+compliant and failing machines and how that changed over the last year. Accepted risks carry a reason, who accepted them
+and an end date, and every change is in the audit log, which is what the auditor asks for.
+
+**Hardening project.** Roll out a GPO or configuration change and follow it on *Checks*: how many machines fail
+"SMBv1 server protocol is disabled" today compared with 30 days ago. The dashboard's *Fixed, 7 days* and *New
+failures, 7 days* show whether the estate is getting better or something regressed.
+
+**Showing management the trend.** The dashboard's average score and machines with critical and high failures,
+over 30 days to 3 years, answer "are we more secure than last quarter?" with one screenshot.
+
+**Finding the machines nobody looks at.** With inventory mode on, *Inventory* compares the server with Active
+Directory: laptops that never ran a scan, servers that stopped reporting a week ago, and machines disabled in AD
+that still report. Each one is a gap in patching and monitoring.
+
+**Microsoft 365 and Entra ID next to the machines.** Tenant scans show up as their own assets, so settings such
+as "users cannot register applications" are tracked and trended the same way as a laptop's firewall.
+
+**A risk you have decided to live with.** A legacy application needs an old protocol until it is replaced? Accept
+that check or CVE for one machine or all of them, with a reason and an end date. It leaves the priority until it
+expires, and then comes back by itself.
 
 ## Run it
 
