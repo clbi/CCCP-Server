@@ -28,6 +28,7 @@ templ layout(title string, user *auth.User) {
 						<a href="/assets">Assets</a>
 						<a href="/checks">Checks</a>
 						<a href="/controls">Controls</a>
+						<a href="/vulnerabilities">Vulnerabilities</a>
 						if user.IsAdmin() {
 							<a href="/audit">Audit log</a>
 						}
@@ -156,6 +157,10 @@ type assetView struct {
 	Range   int
 	Trend   []db.AssetTrendRow
 	Changes []db.AssetChangesRow
+
+	VulnCounts db.AssetVulnCountsRow
+	Vulns      []db.AssetVulnerabilitiesRow
+	ExactOnly  bool
 }
 
 templ assetPage(user *auth.User, v assetView) {
@@ -193,6 +198,7 @@ templ assetPage(user *auth.User, v assetView) {
 			@tab(v, "results", "Checks")
 			@tab(v, "apps", "Applications")
 			@tab(v, "sbom", "Software (SBOM)")
+			@tab(v, "vulns", vulnTabLabel(v))
 			@tab(v, "changes", "Changes")
 			@tab(v, "history", "Scan history")
 			if user.IsAdmin() {
@@ -204,6 +210,8 @@ templ assetPage(user *auth.User, v assetView) {
 				@appsTab(v.Apps)
 			case "sbom":
 				@sbomTab(v.SBOM, v.Comps)
+			case "vulns":
+				@vulnsTab(v)
 			case "changes":
 				@changesTab(v.Changes)
 			case "history":

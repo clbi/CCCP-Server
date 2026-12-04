@@ -381,3 +381,128 @@ LEFT JOIN asset_results r ON r.asset_id = ch.asset_id AND r.check_id = ch.check_
 WHERE ch.asset_id = sqlc.arg(asset_id) AND ch.old_status <> ''
 ORDER BY ch.at DESC, ch.id DESC
 LIMIT sqlc.arg(lim);
+
+-- Vulnerabilities (milestone 4).
+
+-- name: AssetsForVulnMatch :many
+-- Every asset with what its findings depend on: the latest SBOM and, for Windows, the build.
+SELECT a.id, a.kind, a.family, a.os, a.os_build, a.vuln_match_key,
+       coalesce((SELECT max(s.id) FROM sboms s WHERE s.asset_id = a.id), 0)::bigint AS sbom_id
+FROM assets a
+ORDER BY a.id;
+
+-- name: GetSBOMRaw :one
+SELECT raw_gz FROM sboms WHERE id = $1;
+
+-- name: UpsertVulnerabilities :exec
+INSERT INTO vulnerabilities (id, severity, cvss, epss, epss_percentile, kev, kev_added, kev_due, kev_ransomware, description, url, updated_at)
+SELECT t.id, t.severity, nullif(t.cvss, -1), nullif(t.epss, -1), nullif(t.epss_pct, -1), t.kev,
+       nullif(t.kev_added, '')::date, nullif(t.kev_due, '')::date, t.kev_ransomware, t.description, t.url, now()
+FROM (SELECT unnest(@ids::text[]) AS id,
+             unnest(@severities::text[]) AS severity,
+             unnest(@cvss::float8[]) AS cvss,
+             unnest(@epss::float8[]) AS epss,
+             unnest(@epss_pcts::float8[]) AS epss_pct,
+             unnest(@kevs::bool[]) AS kev,
+             unnest(@kev_addeds::text[]) AS kev_added,
+             unnest(@kev_dues::text[]) AS kev_due,
+             unnest(@kev_ransomwares::bool[]) AS kev_ransomware,
+             unnest(@descriptions::text[]) AS description,
+             unnest(@urls::text[]) AS url) AS t
+ON CONFLICT (id) DO UPDATE SET
+    severity = excluded.severity, cvss = excluded.cvss, epss = excluded.epss, epss_percentile = excluded.epss_percentile,
+    kev = excluded.kev, kev_added = excluded.kev_added, kev_due = excluded.kev_due, kev_ransomware = excluded.kev_ransomware,
+    description = excluded.description, url = excluded.url, updated_at = now();
+
+-- name: GetAssetVulnFirstSeen :many
+SELECT vuln_id, package, version, first_seen FROM asset_vulns WHERE asset_id = $1;
+
+-- name: DeleteAssetVulns :exec
+DELETE FROM asset_vulns WHERE asset_id = $1;
+
+-- name: InsertAssetVulns :copyfrom
+INSERT INTO asset_vulns (asset_id, vuln_id, package, version, fixed_in, source, confidence, matched_by, first_seen)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+
+-- name: SetAssetVulnMatch :exec
+UPDATE assets SET vuln_match_key = $2, vuln_matched_at = now() WHERE id = $1;
+
+-- name: DeleteMSRCFixes :exec
+DELETE FROM msrc_fixes;
+
+-- name: InsertMSRCFixes :copyfrom
+INSERT INTO msrc_fixes (cve, build, fixed_revision, kb, severity, cvss, title, month)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+
+-- name: MSRCFixesForBuild :many
+SELECT cve, fixed_revision, kb, severity, cvss, title FROM msrc_fixes
+WHERE build = $1 AND fixed_revision > $2
+ORDER BY cve;
+
+-- name: CountMSRCFixes :one
+SELECT count(*)::int FROM msrc_fixes;
+
+-- name: UpsertVulnFeed :exec
+INSERT INTO vuln_feeds (name, version, built_at, updated_at, error) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (name) DO UPDATE SET
+    version = CASE WHEN excluded.error = '' THEN excluded.version ELSE vuln_feeds.version END,
+    built_at = CASE WHEN excluded.error = '' THEN excluded.built_at ELSE vuln_feeds.built_at END,
+    updated_at = CASE WHEN excluded.error = '' THEN excluded.updated_at ELSE vuln_feeds.updated_at END,
+    error = excluded.error;
+
+-- name: ListVulnFeeds :many
+SELECT * FROM vuln_feeds ORDER BY name;
+
+-- name: DeleteUnusedVulnerabilities :execrows
+DELETE FROM vulnerabilities v WHERE NOT EXISTS (SELECT 1 FROM asset_vulns a WHERE a.vuln_id = v.id);
+
+-- name: ListVulnerabilities :many
+-- Vulnerabilities on at least one asset, known exploited first.
+SELECT v.id, v.severity, v.cvss, v.epss, v.kev, v.kev_due, v.kev_ransomware, v.description,
+       count(DISTINCT av.asset_id)::int AS assets,
+       string_agg(DISTINCT av.package, ', ')::text AS packages,
+       bool_and(av.confidence = 'uncertain') AS uncertain
+FROM vulnerabilities v
+JOIN asset_vulns av ON av.vuln_id = v.id
+WHERE (sqlc.arg(q)::text = '' OR v.id ILIKE '%' || sqlc.arg(q)::text || '%' OR av.package ILIKE '%' || sqlc.arg(q)::text || '%')
+  AND (NOT sqlc.arg(kev_only)::bool OR v.kev)
+  AND (NOT sqlc.arg(exact_only)::bool OR av.confidence = 'exact')
+GROUP BY v.id
+ORDER BY v.kev DESC, coalesce(v.cvss, 0) DESC, coalesce(v.epss, 0) DESC, v.id
+LIMIT sqlc.arg(lim);
+
+-- name: GetVulnerability :one
+SELECT * FROM vulnerabilities WHERE id = $1;
+
+-- name: VulnerabilityAssets :many
+SELECT av.asset_id, a.display_name, a.fqdn, a.os, av.package, av.version, av.fixed_in, av.source, av.confidence, av.matched_by, av.first_seen
+FROM asset_vulns av
+JOIN assets a ON a.id = av.asset_id
+WHERE av.vuln_id = $1
+ORDER BY a.display_name, av.package;
+
+-- name: AssetVulnerabilities :many
+SELECT av.vuln_id, av.package, av.version, av.fixed_in, av.source, av.confidence, av.matched_by, av.first_seen,
+       v.severity, v.cvss, v.epss, v.kev, v.kev_due, v.kev_ransomware
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.asset_id = sqlc.arg(asset_id) AND (NOT sqlc.arg(exact_only)::bool OR av.confidence = 'exact')
+ORDER BY v.kev DESC, coalesce(v.cvss, 0) DESC, coalesce(v.epss, 0) DESC, av.vuln_id, av.package;
+
+-- name: AssetVulnCounts :one
+SELECT (count(DISTINCT av.vuln_id))::int AS total,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.kev))::int AS kev,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.cvss >= 9 OR (v.cvss IS NULL AND v.severity = 'Critical')))::int AS critical,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE av.confidence = 'uncertain'))::int AS uncertain
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.asset_id = $1;
+
+-- name: FleetVulnCounts :one
+SELECT (count(DISTINCT av.vuln_id))::int AS vulns,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.kev))::int AS kev_vulns,
+       (count(DISTINCT av.asset_id) FILTER (WHERE v.kev))::int AS assets_with_kev,
+       (count(DISTINCT av.asset_id) FILTER (WHERE v.cvss >= 9 OR (v.cvss IS NULL AND v.severity = 'Critical')))::int AS assets_with_critical
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.confidence = 'exact';

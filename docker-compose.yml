@@ -30,6 +30,9 @@ services:
     volumes:
       # The file share with scan results, mounted read-only. Leave CCCP_IMPORT_DIR empty to turn import off.
       - ${CCCP_IMPORT_DIR:-./empty-import}:/import:ro
+      # Vulnerability data (Grype database, about 1 GB), downloaded nightly or imported from a bundle.
+      - data:/var/lib/cccp
 
 volumes:
   db:
+  data:

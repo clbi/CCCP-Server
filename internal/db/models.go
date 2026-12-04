@@ -6,25 +6,29 @@ package db
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Asset struct {
-	ID           int64
-	Kind         string
-	MachineID    *string
-	Fqdn         string
-	DisplayName  string
-	Os           string
-	OsVersion    string
-	OsBuild      string
-	Family       string
-	Platform     string
-	Architecture string
-	Domain       string
-	FirstSeen    time.Time
-	LastScanAt   *time.Time
-	LastScanID   *int64
-	UpdatedAt    time.Time
+	ID            int64
+	Kind          string
+	MachineID     *string
+	Fqdn          string
+	DisplayName   string
+	Os            string
+	OsVersion     string
+	OsBuild       string
+	Family        string
+	Platform      string
+	Architecture  string
+	Domain        string
+	FirstSeen     time.Time
+	LastScanAt    *time.Time
+	LastScanID    *int64
+	UpdatedAt     time.Time
+	VulnMatchKey  string
+	VulnMatchedAt *time.Time
 }
 
 type AssetApp struct {
@@ -59,6 +63,18 @@ type AssetResult struct {
 	Actual   string
 	Expected string
 	Since    time.Time
+}
+
+type AssetVuln struct {
+	AssetID    int64
+	VulnID     string
+	Package    string
+	Version    string
+	FixedIn    string
+	Source     string
+	Confidence string
+	MatchedBy  string
+	FirstSeen  time.Time
 }
 
 type AuditLog struct {
@@ -140,6 +156,17 @@ type ImportedFile struct {
 	Error      string
 }
 
+type MsrcFix struct {
+	Cve           string
+	Build         int32
+	FixedRevision int32
+	Kb            string
+	Severity      string
+	Cvss          *float64
+	Title         string
+	Month         string
+}
+
 type ResultChange struct {
 	ID        int64
 	AssetID   int64
@@ -212,4 +239,27 @@ type Session struct {
 	Role      string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+}
+
+type VulnFeed struct {
+	Name      string
+	Version   string
+	BuiltAt   *time.Time
+	UpdatedAt *time.Time
+	Error     string
+}
+
+type Vulnerability struct {
+	ID             string
+	Severity       string
+	Cvss           *float64
+	Epss           *float64
+	EpssPercentile *float64
+	Kev            bool
+	KevAdded       pgtype.Date
+	KevDue         pgtype.Date
+	KevRansomware  bool
+	Description    string
+	Url            string
+	UpdatedAt      time.Time
 }

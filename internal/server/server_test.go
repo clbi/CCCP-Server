@@ -29,12 +29,14 @@ const enrollToken = "test-enrollment-token-0123456789"
 func newServer(t *testing.T) (*server.Server, *httptest.Server) {
 	t.Helper()
 	pool := testutil.DB(t)
+	dataDir := t.TempDir()
 	cfg, err := config.Load(func(k string) string {
 		return map[string]string{
 			"CCCP_DATABASE_URL":     "postgres://unused",
 			"CCCP_ENROLLMENT_TOKEN": enrollToken,
 			"CCCP_ADMIN_PASSWORD":   "correct horse battery",
 			"CCCP_MAX_UPLOAD_MB":    "8",
+			"CCCP_DATA_DIR":         dataDir,
 		}[k]
 	})
 	if err != nil {
@@ -251,7 +253,42 @@ func TestWebSignInAndPages(t *testing.T) {
 	if !strings.Contains(page("/assets/"+id+"?tab=changes"), "Fail → Pass") {
 		t.Fatal("asset changes tab")
 	}
-	for _, missing := range []string{"/checks/NOPE", "/controls/99.99"} {
+	// Vulnerabilities: one known exploited CVE found through the Windows build, one uncertain program match.
+	_, err = s.Pool.Exec(context.Background(), `
+		INSERT INTO vulnerabilities (id, severity, cvss, epss, kev, kev_due, kev_ransomware, description, url)
+		VALUES ('CVE-2026-40001', 'High', 7.8, 0.31, true, '2026-12-03', true, 'Windows Kernel EoP', 'https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-40001'),
+		       ('CVE-2024-9999', 'Critical', 9.8, NULL, false, NULL, false, 'Guessed program', 'javascript:alert(1)');
+		INSERT INTO asset_vulns (asset_id, vuln_id, package, version, fixed_in, source, confidence, matched_by)
+		VALUES (`+id+`, 'CVE-2026-40001', 'Microsoft Windows 11 Pro', '22631.6000', '22631.6060 (KB5070002)', 'msrc', 'exact', 'windows-build'),
+		       (`+id+`, 'CVE-2024-9999', 'Contoso Notes', '1.0', '', 'grype', 'uncertain', 'guessed-cpe');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := page("/vulnerabilities"); !strings.Contains(v, "CVE-2026-40001") || strings.Contains(v, "CVE-2024-9999") || !strings.Contains(v, ">KEV<") {
+		t.Fatal("vulnerability list should show the exact KEV match only")
+	}
+	if !strings.Contains(page("/vulnerabilities?uncertain=1"), "CVE-2024-9999") {
+		t.Fatal("uncertain matches are not shown on request")
+	}
+	if strings.Contains(page("/vulnerabilities?kev=1&uncertain=1"), "CVE-2024-9999") {
+		t.Fatal("KEV filter")
+	}
+	if v := page("/vulnerabilities/CVE-2026-40001"); !strings.Contains(v, "22631.6060 (KB5070002)") || !strings.Contains(v, "Windows build") {
+		t.Fatal("vulnerability page misses the fix")
+	}
+	if v := page("/vulnerabilities/CVE-2024-9999"); strings.Contains(v, "javascript:") {
+		t.Fatal("a non-http source link was rendered")
+	}
+	if v := page("/assets/" + id + "?tab=vulns"); !strings.Contains(v, "Vulnerabilities (2, 1 KEV)") || !strings.Contains(v, "uncertain") {
+		t.Fatal("asset vulnerability tab")
+	}
+	if strings.Contains(page("/assets/"+id+"?tab=vulns&exact=1"), "CVE-2024-9999") {
+		t.Fatal("asset tab exact filter")
+	}
+	if !strings.Contains(page("/"), "Machines with known exploited CVEs") {
+		t.Fatal("dashboard misses the KEV tile")
+	}
+	for _, missing := range []string{"/checks/NOPE", "/controls/99.99", "/vulnerabilities/CVE-1999-0001"} {
 		if resp, _ := c.Get(ts.URL + missing); resp.StatusCode != http.StatusNotFound {
 			t.Fatalf("%s: %d, want 404", missing, resp.StatusCode)
 		}

@@ -85,6 +85,85 @@ func (q *Queries) InsertAssetResults(ctx context.Context, arg []InsertAssetResul
 	return q.db.CopyFrom(ctx, []string{"asset_results"}, []string{"asset_id", "check_id", "scan_id", "status", "severity", "message", "actual", "expected", "since"}, &iteratorForInsertAssetResults{rows: arg})
 }
 
+// iteratorForInsertAssetVulns implements pgx.CopyFromSource.
+type iteratorForInsertAssetVulns struct {
+	rows                 []InsertAssetVulnsParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForInsertAssetVulns) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForInsertAssetVulns) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].AssetID,
+		r.rows[0].VulnID,
+		r.rows[0].Package,
+		r.rows[0].Version,
+		r.rows[0].FixedIn,
+		r.rows[0].Source,
+		r.rows[0].Confidence,
+		r.rows[0].MatchedBy,
+		r.rows[0].FirstSeen,
+	}, nil
+}
+
+func (r iteratorForInsertAssetVulns) Err() error {
+	return nil
+}
+
+func (q *Queries) InsertAssetVulns(ctx context.Context, arg []InsertAssetVulnsParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"asset_vulns"}, []string{"asset_id", "vuln_id", "package", "version", "fixed_in", "source", "confidence", "matched_by", "first_seen"}, &iteratorForInsertAssetVulns{rows: arg})
+}
+
+// iteratorForInsertMSRCFixes implements pgx.CopyFromSource.
+type iteratorForInsertMSRCFixes struct {
+	rows                 []InsertMSRCFixesParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForInsertMSRCFixes) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForInsertMSRCFixes) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].Cve,
+		r.rows[0].Build,
+		r.rows[0].FixedRevision,
+		r.rows[0].Kb,
+		r.rows[0].Severity,
+		r.rows[0].Cvss,
+		r.rows[0].Title,
+		r.rows[0].Month,
+	}, nil
+}
+
+func (r iteratorForInsertMSRCFixes) Err() error {
+	return nil
+}
+
+func (q *Queries) InsertMSRCFixes(ctx context.Context, arg []InsertMSRCFixesParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"msrc_fixes"}, []string{"cve", "build", "fixed_revision", "kb", "severity", "cvss", "title", "month"}, &iteratorForInsertMSRCFixes{rows: arg})
+}
+
 // iteratorForInsertResultChanges implements pgx.CopyFromSource.
 type iteratorForInsertResultChanges struct {
 	rows                 []InsertResultChangesParams

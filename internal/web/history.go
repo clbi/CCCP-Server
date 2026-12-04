@@ -27,6 +27,7 @@ type dashboardView struct {
 	Controls    []db.ControlsNowRow
 	WorstCtrls  []db.ControlsNowRow
 	CompareDays int
+	Vulns       db.FleetVulnCountsRow
 }
 
 func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,10 @@ func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
 	compare := today().AddDate(0, 0, -compareDays)
 	var err error
 	if v.Now, err = q.FleetNow(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.Vulns, err = q.FleetVulnCounts(ctx); err != nil {
 		h.fail(w, err)
 		return
 	}
