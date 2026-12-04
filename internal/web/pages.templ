@@ -29,6 +29,8 @@ templ layout(title string, user *auth.User) {
 						<a href="/checks">Checks</a>
 						<a href="/controls">Controls</a>
 						<a href="/vulnerabilities">Vulnerabilities</a>
+						<a href="/priority">Priority</a>
+						<a href="/risk">Accepted risks</a>
 						if user.IsAdmin() {
 							<a href="/audit">Audit log</a>
 						}
@@ -158,6 +160,8 @@ type assetView struct {
 	Trend   []db.AssetTrendRow
 	Changes []db.AssetChangesRow
 
+	Tags []string
+
 	VulnCounts db.AssetVulnCountsRow
 	Vulns      []db.AssetVulnerabilitiesRow
 	ExactOnly  bool
@@ -181,6 +185,7 @@ templ assetPage(user *auth.User, v assetView) {
 			@fact("Machine id", deref(v.Asset.MachineID))
 			@fact("First seen", v.Asset.FirstSeen.Format("2006-01-02"))
 			@fact("Last scan", ago(v.Asset.LastScanAt))
+			<div><dt>Priority</dt><dd>@bucketBadge(v.Asset.Bucket) <a class="small" href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=properties", v.Asset.ID)) }>score { scoreText(v.Asset.RiskScore) }</a></dd></div>
 		</section>
 		if v.Scan != nil {
 			<section class="tiles">
@@ -196,6 +201,7 @@ templ assetPage(user *auth.User, v assetView) {
 		}
 		<nav class="tabs">
 			@tab(v, "results", "Checks")
+			@tab(v, "properties", "Priority and tags")
 			@tab(v, "apps", "Applications")
 			@tab(v, "sbom", "Software (SBOM)")
 			@tab(v, "vulns", vulnTabLabel(v))
@@ -212,6 +218,8 @@ templ assetPage(user *auth.User, v assetView) {
 				@sbomTab(v.SBOM, v.Comps)
 			case "vulns":
 				@vulnsTab(v)
+			case "properties":
+				@propertiesTab(user, v)
 			case "changes":
 				@changesTab(v.Changes)
 			case "history":
@@ -389,27 +397,5 @@ templ keysTab(assetID int64, keys []db.HostKey) {
 			<p class="small">Revoking stops this machine from uploading until it enrolls again with the enrollment token.</p>
 			<button type="submit" class="button danger">Revoke all keys</button>
 		</form>
-	}
-}
-
-templ auditPage(user *auth.User, rows []db.AuditLog) {
-	@layout("Audit log", user) {
-		<h1>Audit log</h1>
-		<div class="table-wrap">
-			<table>
-				<thead><tr><th>Time</th><th>Who</th><th>What</th><th>Target</th><th>Detail</th></tr></thead>
-				<tbody>
-					for _, r := range rows {
-						<tr>
-							<td class="small">{ r.At.Format("2006-01-02 15:04:05") }</td>
-							<td>{ r.Actor }</td>
-							<td>{ r.Action }</td>
-							<td>{ r.Target }</td>
-							<td class="small">{ r.Detail }</td>
-						</tr>
-					}
-				</tbody>
-			</table>
-		</div>
 	}
 }

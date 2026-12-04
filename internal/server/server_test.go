@@ -24,7 +24,10 @@ import (
 	"github.com/clbi/CCCP-Server/internal/testutil"
 )
 
-const enrollToken = "test-enrollment-token-0123456789"
+const (
+	enrollToken  = "test-enrollment-token-0123456789"
+	ansibleToken = "test-ansible-token-0123456789abc"
+)
 
 func newServer(t *testing.T) (*server.Server, *httptest.Server) {
 	t.Helper()
@@ -37,6 +40,7 @@ func newServer(t *testing.T) (*server.Server, *httptest.Server) {
 			"CCCP_ADMIN_PASSWORD":   "correct horse battery",
 			"CCCP_MAX_UPLOAD_MB":    "8",
 			"CCCP_DATA_DIR":         dataDir,
+			"CCCP_ANSIBLE_TOKEN":    ansibleToken,
 		}[k]
 	})
 	if err != nil {

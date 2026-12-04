@@ -29,6 +29,14 @@ type Asset struct {
 	UpdatedAt     time.Time
 	VulnMatchKey  string
 	VulnMatchedAt *time.Time
+	Criticality   string
+	Exposure      string
+	Owner         string
+	Notes         string
+	RiskScore     float64
+	Bucket        string
+	RiskReason    string
+	PriorityAt    *time.Time
 }
 
 type AssetApp struct {
@@ -63,6 +71,11 @@ type AssetResult struct {
 	Actual   string
 	Expected string
 	Since    time.Time
+}
+
+type AssetTag struct {
+	AssetID int64
+	Tag     string
 }
 
 type AssetVuln struct {
@@ -177,6 +190,19 @@ type ResultChange struct {
 	NewStatus string
 }
 
+type RiskAcceptance struct {
+	ID        int64
+	Kind      string
+	Ref       string
+	AssetID   *int64
+	Reason    string
+	ExpiresOn time.Time
+	CreatedBy string
+	CreatedAt time.Time
+	RevokedBy *string
+	RevokedAt *time.Time
+}
+
 type Sbom struct {
 	ID             int64
 	AssetID        int64
@@ -239,6 +265,13 @@ type Session struct {
 	Role      string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+}
+
+type Setting struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+	UpdatedAt time.Time
 }
 
 type VulnFeed struct {

@@ -506,3 +506,102 @@ SELECT (count(DISTINCT av.vuln_id))::int AS vulns,
 FROM asset_vulns av
 JOIN vulnerabilities v ON v.id = av.vuln_id
 WHERE av.confidence = 'exact';
+
+-- Priority, tags and risk acceptance (milestone 5).
+
+-- name: PriorityAssets :many
+SELECT a.id, a.kind, a.criticality, a.exposure,
+       coalesce((SELECT array_agg(t.tag ORDER BY t.tag) FROM asset_tags t WHERE t.asset_id = a.id), '{}')::text[] AS tags
+FROM assets a
+ORDER BY a.id;
+
+-- name: PriorityVulns :many
+-- Exact findings that are not covered by an active risk acceptance, one row per asset and vulnerability.
+SELECT DISTINCT av.asset_id, v.id, v.cvss, v.severity, v.epss, v.kev
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.confidence = 'exact'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'vuln' AND ra.ref = av.vuln_id AND (ra.asset_id IS NULL OR ra.asset_id = av.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date);
+
+-- name: PriorityChecks :many
+-- Failing checks that are not covered by an active risk acceptance.
+SELECT ar.asset_id, ar.check_id, ar.severity
+FROM asset_results ar
+WHERE ar.status = 'Fail'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'check' AND ra.ref = ar.check_id AND (ra.asset_id IS NULL OR ra.asset_id = ar.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date);
+
+-- name: UpdateAssetPriorities :exec
+UPDATE assets a SET risk_score = t.score, bucket = t.bucket, risk_reason = t.reason, priority_at = now()
+FROM (SELECT unnest(@ids::bigint[]) AS id, unnest(@scores::float8[]) AS score,
+             unnest(@buckets::text[]) AS bucket, unnest(@reasons::text[]) AS reason) AS t
+WHERE a.id = t.id
+  AND (a.risk_score <> t.score OR a.bucket <> t.bucket OR a.risk_reason <> t.reason OR a.priority_at IS NULL);
+
+-- name: GetSetting :one
+SELECT value FROM settings WHERE key = $1;
+
+-- name: SetSetting :exec
+INSERT INTO settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = now();
+
+-- name: UpdateAssetProperties :exec
+UPDATE assets SET criticality = $2, exposure = $3, owner = $4, notes = $5, updated_at = now() WHERE id = $1;
+
+-- name: ListAssetTags :many
+SELECT tag FROM asset_tags WHERE asset_id = $1 ORDER BY tag;
+
+-- name: DeleteAssetTags :exec
+DELETE FROM asset_tags WHERE asset_id = $1;
+
+-- name: AddAssetTags :exec
+INSERT INTO asset_tags (asset_id, tag) SELECT $1, unnest(@tags::text[]) ON CONFLICT DO NOTHING;
+
+-- name: TagCounts :many
+SELECT tag, count(*)::int AS assets FROM asset_tags GROUP BY tag ORDER BY tag;
+
+-- name: PriorityList :many
+-- Machines by priority, for the priority page and the Ansible inventory.
+SELECT a.id, a.kind, a.display_name, a.fqdn, a.os, a.family, a.criticality, a.exposure, a.owner,
+       a.risk_score, a.bucket, a.risk_reason, a.last_scan_at,
+       coalesce((SELECT array_agg(t.tag ORDER BY t.tag) FROM asset_tags t WHERE t.asset_id = a.id), '{}')::text[] AS tags
+FROM assets a
+WHERE (sqlc.arg(bucket)::text = '' OR a.bucket = sqlc.arg(bucket)::text)
+  AND (sqlc.arg(tag)::text = '' OR EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag = sqlc.arg(tag)::text))
+  AND (sqlc.arg(family)::text = '' OR lower(a.family) = lower(sqlc.arg(family)::text))
+  AND (NOT sqlc.arg(hosts_only)::bool OR a.kind = 'host')
+  AND (sqlc.arg(q)::text = '' OR a.display_name ILIKE '%' || sqlc.arg(q)::text || '%' OR a.fqdn ILIKE '%' || sqlc.arg(q)::text || '%' OR a.os ILIKE '%' || sqlc.arg(q)::text || '%')
+ORDER BY a.risk_score DESC, a.display_name;
+
+-- name: BucketCounts :many
+SELECT bucket, count(*)::int AS assets FROM assets WHERE kind = 'host' GROUP BY bucket;
+
+-- name: CreateRiskAcceptance :one
+INSERT INTO risk_acceptances (kind, ref, asset_id, reason, expires_on, created_by)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id;
+
+-- name: RevokeRiskAcceptance :one
+UPDATE risk_acceptances SET revoked_by = $2, revoked_at = now() WHERE id = $1 AND revoked_at IS NULL
+RETURNING kind, ref, asset_id;
+
+-- name: ListRiskAcceptances :many
+-- Active acceptances first, then expired and revoked ones.
+SELECT ra.*, coalesce(a.display_name, '')::text AS asset_name,
+       coalesce(ra.revoked_at IS NULL AND ra.expires_on >= current_date, false)::bool AS active
+FROM risk_acceptances ra
+LEFT JOIN assets a ON a.id = ra.asset_id
+WHERE (sqlc.arg(kind)::text = '' OR ra.kind = sqlc.arg(kind)::text)
+  AND (sqlc.arg(ref)::text = '' OR ra.ref = sqlc.arg(ref)::text)
+ORDER BY (ra.revoked_at IS NULL AND ra.expires_on >= current_date) DESC, ra.expires_on, ra.id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: ListAuditFiltered :many
+SELECT * FROM audit_log
+WHERE (sqlc.arg(q)::text = '' OR actor ILIKE '%' || sqlc.arg(q)::text || '%' OR action ILIKE '%' || sqlc.arg(q)::text || '%'
+       OR target ILIKE '%' || sqlc.arg(q)::text || '%' OR detail ILIKE '%' || sqlc.arg(q)::text || '%')
+  AND (sqlc.arg(before)::bigint = 0 OR id < sqlc.arg(before)::bigint)
+ORDER BY id DESC
+LIMIT sqlc.arg(lim);

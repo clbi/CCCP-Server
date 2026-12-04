@@ -12,6 +12,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addAssetTags = `-- name: AddAssetTags :exec
+INSERT INTO asset_tags (asset_id, tag) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING
+`
+
+type AddAssetTagsParams struct {
+	AssetID int64
+	Tags    []string
+}
+
+func (q *Queries) AddAssetTags(ctx context.Context, arg AddAssetTagsParams) error {
+	_, err := q.db.Exec(ctx, addAssetTags, arg.AssetID, arg.Tags)
+	return err
+}
+
 const addAudit = `-- name: AddAudit :exec
 INSERT INTO audit_log (actor, action, target, detail) VALUES ($1, $2, $3, $4)
 `
@@ -269,6 +283,35 @@ func (q *Queries) AssetsForVulnMatch(ctx context.Context) ([]AssetsForVulnMatchR
 			&i.VulnMatchKey,
 			&i.SbomID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const bucketCounts = `-- name: BucketCounts :many
+SELECT bucket, count(*)::int AS assets FROM assets WHERE kind = 'host' GROUP BY bucket
+`
+
+type BucketCountsRow struct {
+	Bucket string
+	Assets int32
+}
+
+func (q *Queries) BucketCounts(ctx context.Context) ([]BucketCountsRow, error) {
+	rows, err := q.db.Query(ctx, bucketCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BucketCountsRow
+	for rows.Next() {
+		var i BucketCountsRow
+		if err := rows.Scan(&i.Bucket, &i.Assets); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -606,7 +649,7 @@ func (q *Queries) CountMSRCFixes(ctx context.Context) (int32, error) {
 const createAsset = `-- name: CreateAsset :one
 INSERT INTO assets (kind, machine_id, fqdn, display_name)
 VALUES ($1, $2, $3, $4)
-RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at
+RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at
 `
 
 type CreateAssetParams struct {
@@ -643,6 +686,14 @@ func (q *Queries) CreateAsset(ctx context.Context, arg CreateAssetParams) (Asset
 		&i.UpdatedAt,
 		&i.VulnMatchKey,
 		&i.VulnMatchedAt,
+		&i.Criticality,
+		&i.Exposure,
+		&i.Owner,
+		&i.Notes,
+		&i.RiskScore,
+		&i.Bucket,
+		&i.RiskReason,
+		&i.PriorityAt,
 	)
 	return i, err
 }
@@ -658,6 +709,34 @@ type CreateHostKeyParams struct {
 
 func (q *Queries) CreateHostKey(ctx context.Context, arg CreateHostKeyParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createHostKey, arg.AssetID, arg.KeyHash)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const createRiskAcceptance = `-- name: CreateRiskAcceptance :one
+INSERT INTO risk_acceptances (kind, ref, asset_id, reason, expires_on, created_by)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+`
+
+type CreateRiskAcceptanceParams struct {
+	Kind      string
+	Ref       string
+	AssetID   *int64
+	Reason    string
+	ExpiresOn time.Time
+	CreatedBy string
+}
+
+func (q *Queries) CreateRiskAcceptance(ctx context.Context, arg CreateRiskAcceptanceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createRiskAcceptance,
+		arg.Kind,
+		arg.Ref,
+		arg.AssetID,
+		arg.Reason,
+		arg.ExpiresOn,
+		arg.CreatedBy,
+	)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
@@ -811,6 +890,15 @@ DELETE FROM asset_results WHERE asset_id = $1
 
 func (q *Queries) DeleteAssetResults(ctx context.Context, assetID int64) error {
 	_, err := q.db.Exec(ctx, deleteAssetResults, assetID)
+	return err
+}
+
+const deleteAssetTags = `-- name: DeleteAssetTags :exec
+DELETE FROM asset_tags WHERE asset_id = $1
+`
+
+func (q *Queries) DeleteAssetTags(ctx context.Context, assetID int64) error {
+	_, err := q.db.Exec(ctx, deleteAssetTags, assetID)
 	return err
 }
 
@@ -1012,7 +1100,7 @@ func (q *Queries) FleetVulnCounts(ctx context.Context) (FleetVulnCountsRow, erro
 }
 
 const getAsset = `-- name: GetAsset :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE id = $1
 `
 
 func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
@@ -1037,12 +1125,20 @@ func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
 		&i.UpdatedAt,
 		&i.VulnMatchKey,
 		&i.VulnMatchedAt,
+		&i.Criticality,
+		&i.Exposure,
+		&i.Owner,
+		&i.Notes,
+		&i.RiskScore,
+		&i.Bucket,
+		&i.RiskReason,
+		&i.PriorityAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDN = `-- name: GetAssetByFQDN :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error) {
@@ -1067,12 +1163,20 @@ func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error
 		&i.UpdatedAt,
 		&i.VulnMatchKey,
 		&i.VulnMatchedAt,
+		&i.Criticality,
+		&i.Exposure,
+		&i.Owner,
+		&i.Notes,
+		&i.RiskScore,
+		&i.Bucket,
+		&i.RiskReason,
+		&i.PriorityAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDNWithoutMachineID = `-- name: GetAssetByFQDNWithoutMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn string) (Asset, error) {
@@ -1097,12 +1201,20 @@ func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn strin
 		&i.UpdatedAt,
 		&i.VulnMatchKey,
 		&i.VulnMatchedAt,
+		&i.Criticality,
+		&i.Exposure,
+		&i.Owner,
+		&i.Notes,
+		&i.RiskScore,
+		&i.Bucket,
+		&i.RiskReason,
+		&i.PriorityAt,
 	)
 	return i, err
 }
 
 const getAssetByMachineID = `-- name: GetAssetByMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE machine_id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE machine_id = $1
 `
 
 func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (Asset, error) {
@@ -1127,6 +1239,14 @@ func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (A
 		&i.UpdatedAt,
 		&i.VulnMatchKey,
 		&i.VulnMatchedAt,
+		&i.Criticality,
+		&i.Exposure,
+		&i.Owner,
+		&i.Notes,
+		&i.RiskScore,
+		&i.Bucket,
+		&i.RiskReason,
+		&i.PriorityAt,
 	)
 	return i, err
 }
@@ -1357,6 +1477,17 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const getSetting = `-- name: GetSetting :one
+SELECT value FROM settings WHERE key = $1
+`
+
+func (q *Queries) GetSetting(ctx context.Context, key string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getSetting, key)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const getVulnerability = `-- name: GetVulnerability :one
@@ -1614,6 +1745,30 @@ func (q *Queries) ListAssetResults(ctx context.Context, arg ListAssetResultsPara
 	return items, nil
 }
 
+const listAssetTags = `-- name: ListAssetTags :many
+SELECT tag FROM asset_tags WHERE asset_id = $1 ORDER BY tag
+`
+
+func (q *Queries) ListAssetTags(ctx context.Context, assetID int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAssetTags, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, err
+		}
+		items = append(items, tag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssets = `-- name: ListAssets :many
 SELECT a.id, a.kind, a.display_name, a.fqdn, a.os, a.family, a.platform, a.last_scan_at,
        s.score, s.weighted_score, s.fail_critical, s.fail_high, s.fail_medium, s.fail_low
@@ -1681,6 +1836,48 @@ SELECT id, at, actor, action, target, detail FROM audit_log ORDER BY at DESC LIM
 
 func (q *Queries) ListAudit(ctx context.Context, limit int32) ([]AuditLog, error) {
 	rows, err := q.db.Query(ctx, listAudit, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditLog
+	for rows.Next() {
+		var i AuditLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.Actor,
+			&i.Action,
+			&i.Target,
+			&i.Detail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAuditFiltered = `-- name: ListAuditFiltered :many
+SELECT id, at, actor, action, target, detail FROM audit_log
+WHERE ($1::text = '' OR actor ILIKE '%' || $1::text || '%' OR action ILIKE '%' || $1::text || '%'
+       OR target ILIKE '%' || $1::text || '%' OR detail ILIKE '%' || $1::text || '%')
+  AND ($2::bigint = 0 OR id < $2::bigint)
+ORDER BY id DESC
+LIMIT $3
+`
+
+type ListAuditFilteredParams struct {
+	Q      string
+	Before int64
+	Lim    int32
+}
+
+func (q *Queries) ListAuditFiltered(ctx context.Context, arg ListAuditFilteredParams) ([]AuditLog, error) {
+	rows, err := q.db.Query(ctx, listAuditFiltered, arg.Q, arg.Before, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -1782,6 +1979,72 @@ func (q *Queries) ListHostKeys(ctx context.Context, assetID int64) ([]HostKey, e
 			&i.CreatedAt,
 			&i.LastUsedAt,
 			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRiskAcceptances = `-- name: ListRiskAcceptances :many
+SELECT ra.id, ra.kind, ra.ref, ra.asset_id, ra.reason, ra.expires_on, ra.created_by, ra.created_at, ra.revoked_by, ra.revoked_at, coalesce(a.display_name, '')::text AS asset_name,
+       coalesce(ra.revoked_at IS NULL AND ra.expires_on >= current_date, false)::bool AS active
+FROM risk_acceptances ra
+LEFT JOIN assets a ON a.id = ra.asset_id
+WHERE ($1::text = '' OR ra.kind = $1::text)
+  AND ($2::text = '' OR ra.ref = $2::text)
+ORDER BY (ra.revoked_at IS NULL AND ra.expires_on >= current_date) DESC, ra.expires_on, ra.id DESC
+LIMIT $3
+`
+
+type ListRiskAcceptancesParams struct {
+	Kind string
+	Ref  string
+	Lim  int32
+}
+
+type ListRiskAcceptancesRow struct {
+	ID        int64
+	Kind      string
+	Ref       string
+	AssetID   *int64
+	Reason    string
+	ExpiresOn time.Time
+	CreatedBy string
+	CreatedAt time.Time
+	RevokedBy *string
+	RevokedAt *time.Time
+	AssetName string
+	Active    bool
+}
+
+// Active acceptances first, then expired and revoked ones.
+func (q *Queries) ListRiskAcceptances(ctx context.Context, arg ListRiskAcceptancesParams) ([]ListRiskAcceptancesRow, error) {
+	rows, err := q.db.Query(ctx, listRiskAcceptances, arg.Kind, arg.Ref, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRiskAcceptancesRow
+	for rows.Next() {
+		var i ListRiskAcceptancesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Ref,
+			&i.AssetID,
+			&i.Reason,
+			&i.ExpiresOn,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.RevokedBy,
+			&i.RevokedAt,
+			&i.AssetName,
+			&i.Active,
 		); err != nil {
 			return nil, err
 		}
@@ -2066,6 +2329,212 @@ func (q *Queries) MarkImportedFile(ctx context.Context, arg MarkImportedFilePara
 	return err
 }
 
+const priorityAssets = `-- name: PriorityAssets :many
+
+SELECT a.id, a.kind, a.criticality, a.exposure,
+       coalesce((SELECT array_agg(t.tag ORDER BY t.tag) FROM asset_tags t WHERE t.asset_id = a.id), '{}')::text[] AS tags
+FROM assets a
+ORDER BY a.id
+`
+
+type PriorityAssetsRow struct {
+	ID          int64
+	Kind        string
+	Criticality string
+	Exposure    string
+	Tags        []string
+}
+
+// Priority, tags and risk acceptance (milestone 5).
+func (q *Queries) PriorityAssets(ctx context.Context) ([]PriorityAssetsRow, error) {
+	rows, err := q.db.Query(ctx, priorityAssets)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriorityAssetsRow
+	for rows.Next() {
+		var i PriorityAssetsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Criticality,
+			&i.Exposure,
+			&i.Tags,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const priorityChecks = `-- name: PriorityChecks :many
+SELECT ar.asset_id, ar.check_id, ar.severity
+FROM asset_results ar
+WHERE ar.status = 'Fail'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'check' AND ra.ref = ar.check_id AND (ra.asset_id IS NULL OR ra.asset_id = ar.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date)
+`
+
+type PriorityChecksRow struct {
+	AssetID  int64
+	CheckID  string
+	Severity string
+}
+
+// Failing checks that are not covered by an active risk acceptance.
+func (q *Queries) PriorityChecks(ctx context.Context) ([]PriorityChecksRow, error) {
+	rows, err := q.db.Query(ctx, priorityChecks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriorityChecksRow
+	for rows.Next() {
+		var i PriorityChecksRow
+		if err := rows.Scan(&i.AssetID, &i.CheckID, &i.Severity); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const priorityList = `-- name: PriorityList :many
+SELECT a.id, a.kind, a.display_name, a.fqdn, a.os, a.family, a.criticality, a.exposure, a.owner,
+       a.risk_score, a.bucket, a.risk_reason, a.last_scan_at,
+       coalesce((SELECT array_agg(t.tag ORDER BY t.tag) FROM asset_tags t WHERE t.asset_id = a.id), '{}')::text[] AS tags
+FROM assets a
+WHERE ($1::text = '' OR a.bucket = $1::text)
+  AND ($2::text = '' OR EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag = $2::text))
+  AND ($3::text = '' OR lower(a.family) = lower($3::text))
+  AND (NOT $4::bool OR a.kind = 'host')
+  AND ($5::text = '' OR a.display_name ILIKE '%' || $5::text || '%' OR a.fqdn ILIKE '%' || $5::text || '%' OR a.os ILIKE '%' || $5::text || '%')
+ORDER BY a.risk_score DESC, a.display_name
+`
+
+type PriorityListParams struct {
+	Bucket    string
+	Tag       string
+	Family    string
+	HostsOnly bool
+	Q         string
+}
+
+type PriorityListRow struct {
+	ID          int64
+	Kind        string
+	DisplayName string
+	Fqdn        string
+	Os          string
+	Family      string
+	Criticality string
+	Exposure    string
+	Owner       string
+	RiskScore   float64
+	Bucket      string
+	RiskReason  string
+	LastScanAt  *time.Time
+	Tags        []string
+}
+
+// Machines by priority, for the priority page and the Ansible inventory.
+func (q *Queries) PriorityList(ctx context.Context, arg PriorityListParams) ([]PriorityListRow, error) {
+	rows, err := q.db.Query(ctx, priorityList,
+		arg.Bucket,
+		arg.Tag,
+		arg.Family,
+		arg.HostsOnly,
+		arg.Q,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriorityListRow
+	for rows.Next() {
+		var i PriorityListRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.DisplayName,
+			&i.Fqdn,
+			&i.Os,
+			&i.Family,
+			&i.Criticality,
+			&i.Exposure,
+			&i.Owner,
+			&i.RiskScore,
+			&i.Bucket,
+			&i.RiskReason,
+			&i.LastScanAt,
+			&i.Tags,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const priorityVulns = `-- name: PriorityVulns :many
+SELECT DISTINCT av.asset_id, v.id, v.cvss, v.severity, v.epss, v.kev
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.confidence = 'exact'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'vuln' AND ra.ref = av.vuln_id AND (ra.asset_id IS NULL OR ra.asset_id = av.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date)
+`
+
+type PriorityVulnsRow struct {
+	AssetID  int64
+	ID       string
+	Cvss     *float64
+	Severity string
+	Epss     *float64
+	Kev      bool
+}
+
+// Exact findings that are not covered by an active risk acceptance, one row per asset and vulnerability.
+func (q *Queries) PriorityVulns(ctx context.Context) ([]PriorityVulnsRow, error) {
+	rows, err := q.db.Query(ctx, priorityVulns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriorityVulnsRow
+	for rows.Next() {
+		var i PriorityVulnsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.ID,
+			&i.Cvss,
+			&i.Severity,
+			&i.Epss,
+			&i.Kev,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recentChanges = `-- name: RecentChanges :many
 
 SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, ch.asset_id, a.display_name, coalesce(c.title, '')::text AS title
@@ -2159,6 +2628,29 @@ func (q *Queries) RevokeHostKeys(ctx context.Context, assetID int64) (int64, err
 	return result.RowsAffected(), nil
 }
 
+const revokeRiskAcceptance = `-- name: RevokeRiskAcceptance :one
+UPDATE risk_acceptances SET revoked_by = $2, revoked_at = now() WHERE id = $1 AND revoked_at IS NULL
+RETURNING kind, ref, asset_id
+`
+
+type RevokeRiskAcceptanceParams struct {
+	ID        int64
+	RevokedBy *string
+}
+
+type RevokeRiskAcceptanceRow struct {
+	Kind    string
+	Ref     string
+	AssetID *int64
+}
+
+func (q *Queries) RevokeRiskAcceptance(ctx context.Context, arg RevokeRiskAcceptanceParams) (RevokeRiskAcceptanceRow, error) {
+	row := q.db.QueryRow(ctx, revokeRiskAcceptance, arg.ID, arg.RevokedBy)
+	var i RevokeRiskAcceptanceRow
+	err := row.Scan(&i.Kind, &i.Ref, &i.AssetID)
+	return i, err
+}
+
 const sBOMExists = `-- name: SBOMExists :one
 SELECT EXISTS (SELECT 1 FROM sboms WHERE asset_id = $1 AND serial = $2 AND serial <> '')
 `
@@ -2229,6 +2721,51 @@ type SetAssetVulnMatchParams struct {
 func (q *Queries) SetAssetVulnMatch(ctx context.Context, arg SetAssetVulnMatchParams) error {
 	_, err := q.db.Exec(ctx, setAssetVulnMatch, arg.ID, arg.VulnMatchKey)
 	return err
+}
+
+const setSetting = `-- name: SetSetting :exec
+INSERT INTO settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
+ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = now()
+`
+
+type SetSettingParams struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+}
+
+func (q *Queries) SetSetting(ctx context.Context, arg SetSettingParams) error {
+	_, err := q.db.Exec(ctx, setSetting, arg.Key, arg.Value, arg.UpdatedBy)
+	return err
+}
+
+const tagCounts = `-- name: TagCounts :many
+SELECT tag, count(*)::int AS assets FROM asset_tags GROUP BY tag ORDER BY tag
+`
+
+type TagCountsRow struct {
+	Tag    string
+	Assets int32
+}
+
+func (q *Queries) TagCounts(ctx context.Context) ([]TagCountsRow, error) {
+	rows, err := q.db.Query(ctx, tagCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TagCountsRow
+	for rows.Next() {
+		var i TagCountsRow
+		if err := rows.Scan(&i.Tag, &i.Assets); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const topFailingChecks = `-- name: TopFailingChecks :many
@@ -2332,6 +2869,54 @@ func (q *Queries) UpdateAssetHost(ctx context.Context, arg UpdateAssetHostParams
 		arg.Platform,
 		arg.Architecture,
 		arg.Domain,
+	)
+	return err
+}
+
+const updateAssetPriorities = `-- name: UpdateAssetPriorities :exec
+UPDATE assets a SET risk_score = t.score, bucket = t.bucket, risk_reason = t.reason, priority_at = now()
+FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::float8[]) AS score,
+             unnest($3::text[]) AS bucket, unnest($4::text[]) AS reason) AS t
+WHERE a.id = t.id
+  AND (a.risk_score <> t.score OR a.bucket <> t.bucket OR a.risk_reason <> t.reason OR a.priority_at IS NULL)
+`
+
+type UpdateAssetPrioritiesParams struct {
+	Ids     []int64
+	Scores  []float64
+	Buckets []string
+	Reasons []string
+}
+
+func (q *Queries) UpdateAssetPriorities(ctx context.Context, arg UpdateAssetPrioritiesParams) error {
+	_, err := q.db.Exec(ctx, updateAssetPriorities,
+		arg.Ids,
+		arg.Scores,
+		arg.Buckets,
+		arg.Reasons,
+	)
+	return err
+}
+
+const updateAssetProperties = `-- name: UpdateAssetProperties :exec
+UPDATE assets SET criticality = $2, exposure = $3, owner = $4, notes = $5, updated_at = now() WHERE id = $1
+`
+
+type UpdateAssetPropertiesParams struct {
+	ID          int64
+	Criticality string
+	Exposure    string
+	Owner       string
+	Notes       string
+}
+
+func (q *Queries) UpdateAssetProperties(ctx context.Context, arg UpdateAssetPropertiesParams) error {
+	_, err := q.db.Exec(ctx, updateAssetProperties,
+		arg.ID,
+		arg.Criticality,
+		arg.Exposure,
+		arg.Owner,
+		arg.Notes,
 	)
 	return err
 }

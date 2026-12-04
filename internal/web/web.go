@@ -30,6 +30,8 @@ type Web struct {
 	Pool *pgxpool.Pool
 	Auth *auth.Auth
 	Log  *slog.Logger
+	// AnsibleToken lets inventory scripts read /ansible/inventory.* without a session (empty: off).
+	AnsibleToken string
 }
 
 // Register adds the page routes to mux.
@@ -46,7 +48,15 @@ func (h *Web) Register(mux *http.ServeMux) {
 	mux.Handle("GET /vulnerabilities", auth.RequireUser(http.HandlerFunc(h.vulnerabilities)))
 	mux.Handle("GET /vulnerabilities/{id}", auth.RequireUser(http.HandlerFunc(h.vulnerability)))
 	mux.Handle("POST /assets/{id}/revoke-keys", auth.RequireAdmin(http.HandlerFunc(h.revokeKeys)))
-	mux.Handle("GET /audit", auth.RequireAdmin(http.HandlerFunc(h.audit)))
+	mux.Handle("GET /audit", auth.RequireAdmin(http.HandlerFunc(h.auditFiltered)))
+	mux.Handle("GET /priority", auth.RequireUser(http.HandlerFunc(h.priority)))
+	mux.Handle("POST /assets/{id}/properties", auth.RequireAdmin(http.HandlerFunc(h.saveProperties)))
+	mux.Handle("GET /risk", auth.RequireUser(http.HandlerFunc(h.risks)))
+	mux.Handle("POST /risk", auth.RequireAdmin(http.HandlerFunc(h.acceptRisk)))
+	mux.Handle("POST /risk/{id}/revoke", auth.RequireAdmin(http.HandlerFunc(h.revokeRisk)))
+	mux.Handle("GET /settings/priority", auth.RequireAdmin(http.HandlerFunc(h.weights)))
+	mux.Handle("POST /settings/priority", auth.RequireAdmin(http.HandlerFunc(h.saveWeights)))
+	mux.Handle("GET /ansible/{file}", http.HandlerFunc(h.inventory))
 }
 
 var loginErrors = map[string]string{
@@ -122,6 +132,8 @@ func (h *Web) asset(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
+	case "properties":
+		v.Tags, err = q.ListAssetTags(ctx, id)
 	case "vulns":
 		v.ExactOnly = r.URL.Query().Get("exact") == "1"
 		v.Vulns, err = q.AssetVulnerabilities(ctx, db.AssetVulnerabilitiesParams{AssetID: id, ExactOnly: v.ExactOnly})
@@ -165,15 +177,6 @@ func (h *Web) revokeKeys(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFrom(r.Context())
 	_ = q.AddAudit(r.Context(), db.AddAuditParams{Actor: user.Subject, Action: "keys.revoked", Target: fmt.Sprintf("asset:%d", id), Detail: fmt.Sprintf("%d key(s)", n)})
 	http.Redirect(w, r, fmt.Sprintf("/assets/%d?tab=keys", id), http.StatusSeeOther)
-}
-
-func (h *Web) audit(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.New(h.Pool).ListAudit(r.Context(), 500)
-	if err != nil {
-		h.fail(w, err)
-		return
-	}
-	h.render(w, r, auditPage(auth.UserFrom(r.Context()), rows))
 }
 
 func (h *Web) render(w http.ResponseWriter, r *http.Request, c templ.Component) {

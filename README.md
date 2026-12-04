@@ -55,6 +55,9 @@ imported every `CCCP_IMPORT_INTERVAL`; the folder is never written to.
 - **Controls**: every ISO/IEC 27002:2022 control assessed by checks, with compliant and failing machines over time.
 - **Vulnerabilities**: known CVEs on the machines, known exploited ones (CISA KEV) first, with CVSS and EPSS, the
   machines and packages affected and the version that fixes them. Each machine has a Vulnerabilities tab.
+- **Priority**: every machine in a bucket, Patch now, High, Medium or Low, with the reason. Administrators set
+  each machine's criticality, exposure, owner and tags, and accept risks with a reason and an end date. All
+  changes are in the audit log.
 
 Trends come from daily aggregates that are kept for 3 years (`CCCP_AGGREGATE_RETENTION_DAYS`), longer than
 scans and status changes (13 months, `CCCP_RETENTION_DAYS`). Per-machine trends are built from stored scans, so
@@ -82,6 +85,37 @@ it over and import it (the running server picks it up within minutes):
 cccp-server vuln-bundle create cccp-vulns.tar.zst          # or: docker run --rm -v $PWD:/out ghcr.io/clbi/cccp-server vuln-bundle create /out/cccp-vulns.tar.zst
 docker compose cp cccp-vulns.tar.zst cccp:/var/lib/cccp/
 docker compose exec cccp /cccp-server vuln-bundle import /var/lib/cccp/cccp-vulns.tar.zst
+```
+
+## Priority
+
+A machine's score (0–100) is its worst open vulnerability or failing check plus a little for each further
+serious one, multiplied by its criticality and exposure:
+
+- a vulnerability scores CVSS/10 × 40 + EPSS × 30, plus 40 when it is known exploited (CISA KEV);
+- a failing check scores 50 (Critical), 35 (High), 15 (Medium) or 5 (Low);
+- criticality multiplies by 0.6 / 1 / 1.3 / 1.6 (low to critical), exposure by 1 / 1.15 / 1.4 (internal,
+  restricted, internet);
+- Patch now from 70, High from 45, Medium from 20.
+
+A machine tagged `internet-facing` or `critical` (or with exposure internet or criticality critical) that has a
+known exploited or CVSS 9+ vulnerability is always Patch now; otherwise it moves up one bucket. Accepted risks
+and uncertain matches are left out. Administrators change the weights under Priority → Change the weights.
+
+## Ansible
+
+The priority list exports to Ansible with the same filters (bucket, tag, OS): `/ansible/inventory.ini`, `.yml`,
+`.csv`, or `.json` for a dynamic inventory. Groups are `bucket_patch_now` … `bucket_low`, `os_windows`,
+`os_linux`, `os_macos`, and one group per tag (`web-servers` becomes `web_servers`). Host variables:
+`cccp_bucket`, `cccp_score`, `cccp_criticality`, `cccp_exposure`, `cccp_os`, `cccp_owner`.
+
+A dynamic inventory script, with `CCCP_ANSIBLE_TOKEN` set on the server:
+
+```sh
+#!/bin/sh
+# cccp.sh: ansible-playbook -i cccp.sh patch.yml --limit bucket_patch_now
+[ "$1" = "--host" ] && { echo '{}'; exit 0; }
+exec curl -fsS -H "Authorization: Bearer $CCCP_ANSIBLE_TOKEN" "https://cccp.example.com/ansible/inventory.json"
 ```
 
 ## Develop
