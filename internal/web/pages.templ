@@ -1,0 +1,397 @@
+package web
+
+import (
+	"fmt"
+	"net/url"
+
+	"github.com/clbi/CCCP-Server/internal/auth"
+	"github.com/clbi/CCCP-Server/internal/db"
+)
+
+templ layout(title string, user *auth.User) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title } · CCCP Server</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<meta name="htmx-config" content='{"includeIndicatorStyles":false}'/>
+			<script src="/static/htmx.min.js" defer></script>
+		</head>
+		<body>
+			<header class="top">
+				<a class="brand" href="/">CCCP Server</a>
+				if user != nil {
+					<nav>
+						<a href="/assets">Assets</a>
+						if user.IsAdmin() {
+							<a href="/audit">Audit log</a>
+						}
+					</nav>
+					<form method="post" action="/logout" class="who">
+						<span>{ user.Name } ({ user.Role })</span>
+						<button type="submit" class="link">Sign out</button>
+					</form>
+				}
+			</header>
+			<main>
+				{ children... }
+			</main>
+		</body>
+	</html>
+}
+
+templ loginPage(oidc, local bool, errMsg, next string) {
+	@layout("Sign in", nil) {
+		<section class="card narrow">
+			<h1>Sign in</h1>
+			if errMsg != "" {
+				<p class="error">{ errMsg }</p>
+			}
+			if oidc {
+				<p><a class="button primary" href={ templ.SafeURL("/login/oidc?next=" + url.QueryEscape(next)) }>Sign in with your organisation</a></p>
+			}
+			if local {
+				if oidc {
+					<details>
+						<summary>Local administrator</summary>
+						@localForm(next)
+					</details>
+				} else {
+					@localForm(next)
+				}
+			}
+		</section>
+	}
+}
+
+templ localForm(next string) {
+	<form method="post" action="/login/local" class="stack">
+		<input type="hidden" name="next" value={ next }/>
+		<label>User name <input name="username" autocomplete="username" required/></label>
+		<label>Password <input name="password" type="password" autocomplete="current-password" required/></label>
+		<button type="submit" class="button">Sign in</button>
+	</form>
+}
+
+templ assetsPage(user *auth.User, q string, rows []db.ListAssetsRow) {
+	@layout("Assets", user) {
+		<div class="bar">
+			<h1>Assets <span class="muted">{ fmt.Sprint(len(rows)) }</span></h1>
+			<input
+				type="search"
+				name="q"
+				value={ q }
+				placeholder="Filter by name or OS"
+				hx-get="/assets"
+				hx-trigger="input changed delay:300ms, search"
+				hx-target="#asset-rows"
+				hx-select="#asset-rows"
+				hx-swap="outerHTML"
+				hx-push-url="true"
+			/>
+		</div>
+		@assetTable(rows)
+	}
+}
+
+templ assetTable(rows []db.ListAssetsRow) {
+	<div id="asset-rows" class="table-wrap">
+		if len(rows) == 0 {
+			<p class="muted">No assets yet. Machines appear here when they enroll and upload their first report, or when reports are imported from the file share.</p>
+		} else {
+			<table>
+				<thead>
+					<tr>
+						<th>Name</th>
+						<th>OS</th>
+						<th>Last scan</th>
+						<th class="num">Score</th>
+						<th class="num">Critical</th>
+						<th class="num">High</th>
+						<th class="num">Medium</th>
+						<th class="num">Low</th>
+					</tr>
+				</thead>
+				<tbody>
+					for _, r := range rows {
+						<tr>
+							<td>
+								<a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", r.ID)) }>{ r.DisplayName }</a>
+								if r.Kind == "tenant" {
+									<span class="tag">tenant</span>
+								}
+								<div class="muted small">{ r.Fqdn }</div>
+							</td>
+							<td>{ r.Os }</td>
+							<td>{ ago(r.LastScanAt) }</td>
+							<td class="num">{ score(r.WeightedScore) }</td>
+							<td class={ "num", sevClass("Critical", r.FailCritical) }>{ count(r.FailCritical) }</td>
+							<td class={ "num", sevClass("High", r.FailHigh) }>{ count(r.FailHigh) }</td>
+							<td class="num">{ count(r.FailMedium) }</td>
+							<td class="num">{ count(r.FailLow) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		}
+	</div>
+}
+
+type assetView struct {
+	Asset   db.Asset
+	Scan    *db.GetScanRow
+	Tab     string
+	Status  string
+	Results []db.ListAssetResultsRow
+	Apps    []db.AssetApp
+	SBOM    *db.LatestSBOMRow
+	Comps   []db.ListSBOMComponentsRow
+	Scans   []db.ListScansForAssetRow
+	Keys    []db.HostKey
+}
+
+templ assetPage(user *auth.User, v assetView) {
+	@layout(v.Asset.DisplayName, user) {
+		<p><a href="/assets">← Assets</a></p>
+		<div class="bar">
+			<h1>{ v.Asset.DisplayName }</h1>
+			<span class="muted">{ v.Asset.Fqdn }</span>
+		</div>
+		<section class="facts">
+			@fact("Kind", v.Asset.Kind)
+			@fact("OS", v.Asset.Os)
+			@fact("Version", v.Asset.OsVersion)
+			@fact("Build", v.Asset.OsBuild)
+			@fact("Platform", v.Asset.Platform)
+			@fact("Architecture", v.Asset.Architecture)
+			@fact("Domain", v.Asset.Domain)
+			@fact("Machine id", deref(v.Asset.MachineID))
+			@fact("First seen", v.Asset.FirstSeen.Format("2006-01-02"))
+			@fact("Last scan", ago(v.Asset.LastScanAt))
+		</section>
+		if v.Scan != nil {
+			<section class="tiles">
+				@tile("Weighted score", score(v.Scan.WeightedScore), "")
+				@tile("Critical", fmt.Sprint(v.Scan.FailCritical), sevClass("Critical", v.Scan.FailCritical))
+				@tile("High", fmt.Sprint(v.Scan.FailHigh), sevClass("High", v.Scan.FailHigh))
+				@tile("Medium", fmt.Sprint(v.Scan.FailMedium), "")
+				@tile("Low", fmt.Sprint(v.Scan.FailLow), "")
+				@tile("Passed", fmt.Sprintf("%d / %d", v.Scan.Pass, v.Scan.Pass+v.Scan.Fail), "")
+			</section>
+			<p class="muted small">Profile { v.Scan.Profile } · WinCompliance { v.Scan.ToolVersion } · { v.Scan.Source } · { v.Scan.StartedAt.Format("2006-01-02 15:04 MST") }</p>
+		}
+		<nav class="tabs">
+			@tab(v, "results", "Checks")
+			@tab(v, "apps", "Applications")
+			@tab(v, "sbom", "Software (SBOM)")
+			@tab(v, "history", "Scan history")
+			if user.IsAdmin() {
+				@tab(v, "keys", "Upload keys")
+			}
+		</nav>
+		switch v.Tab {
+			case "apps":
+				@appsTab(v.Apps)
+			case "sbom":
+				@sbomTab(v.SBOM, v.Comps)
+			case "history":
+				@historyTab(v.Scans)
+			case "keys":
+				@keysTab(v.Asset.ID, v.Keys)
+			default:
+				@resultsTab(v.Asset.ID, v.Status, v.Results)
+		}
+	}
+}
+
+templ fact(label, value string) {
+	if value != "" {
+		<div><dt>{ label }</dt><dd>{ value }</dd></div>
+	}
+}
+
+templ tile(label, value, class string) {
+	<div class={ "tile", class }><div class="value">{ value }</div><div class="label">{ label }</div></div>
+}
+
+templ tab(v assetView, id, label string) {
+	<a
+		href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=%s", v.Asset.ID, id)) }
+		if v.Tab == id || (v.Tab == "" && id == "results") {
+			class="active"
+		}
+	>{ label }</a>
+}
+
+templ resultsTab(assetID int64, status string, rows []db.ListAssetResultsRow) {
+	<div class="filters">
+		for _, s := range []string{"Fail", "Error", "Pass", "Manual", "Skipped", "NotApplicable", ""} {
+			<a
+				href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=results&status=%s", assetID, s)) }
+				if status == s {
+					class="active"
+				}
+			>
+				if s == "" {
+					All
+				} else {
+					{ s }
+				}
+			</a>
+		}
+	</div>
+	if len(rows) == 0 {
+		<p class="muted">No checks with this status.</p>
+	} else {
+		<div class="table-wrap">
+			<table>
+				<thead>
+					<tr><th>Severity</th><th>Check</th><th>Status</th><th>Since</th><th>ISO 27002</th></tr>
+				</thead>
+				<tbody>
+					for _, r := range rows {
+						<tr>
+							<td><span class={ "sev", "sev-" + r.Severity }>{ r.Severity }</span></td>
+							<td>
+								<details>
+									<summary><strong>{ r.Title }</strong> <span class="muted small">{ r.CheckID }</span></summary>
+									if r.Message != "" {
+										<p>{ r.Message }</p>
+									}
+									if r.Actual != "" || r.Expected != "" {
+										<p class="small">Actual: <code>{ r.Actual }</code> · Expected: <code>{ r.Expected }</code></p>
+									}
+									if r.Remediation != "" {
+										<p class="small"><strong>Fix:</strong> { r.Remediation }</p>
+									}
+								</details>
+							</td>
+							<td>{ r.Status }</td>
+							<td class="small">{ r.Since.Format("2006-01-02") }</td>
+							<td class="small">{ join(r.Iso27002) }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ appsTab(apps []db.AssetApp) {
+	if len(apps) == 0 {
+		<p class="muted">No application modules detected in the latest scan.</p>
+	} else {
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Application</th><th>Vendor</th><th>Version</th></tr></thead>
+				<tbody>
+					for _, a := range apps {
+						<tr><td>{ a.DisplayName }</td><td>{ a.Vendor }</td><td>{ a.Version }</td></tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ sbomTab(s *db.LatestSBOMRow, comps []db.ListSBOMComponentsRow) {
+	if s == nil {
+		<p class="muted">No SBOM received for this asset yet. Run the client with the <code>cyclonedx</code> format to send one.</p>
+	} else {
+		<p class="muted small">{ s.Format } { s.SpecVersion } from { s.Tool } · { s.ReceivedAt.Format("2006-01-02 15:04") } · { fmt.Sprint(s.ComponentCount) } components</p>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Name</th><th>Version</th><th>Publisher</th><th>Package URL / CPE</th></tr></thead>
+				<tbody>
+					for _, c := range comps {
+						<tr>
+							<td>{ c.Name }</td>
+							<td>{ c.Version }</td>
+							<td>{ c.Publisher }</td>
+							<td class="small"><code>{ c.Purl }{ c.Cpe }</code></td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ historyTab(scans []db.ListScansForAssetRow) {
+	<div class="table-wrap">
+		<table>
+			<thead>
+				<tr><th>Started</th><th>Source</th><th>Profile</th><th class="num">Score</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Critical</th><th class="num">High</th></tr>
+			</thead>
+			<tbody>
+				for _, s := range scans {
+					<tr>
+						<td>{ s.StartedAt.Format("2006-01-02 15:04") }</td>
+						<td>{ s.Source }</td>
+						<td>{ s.Profile }</td>
+						<td class="num">{ score(s.WeightedScore) }</td>
+						<td class="num">{ fmt.Sprint(s.Pass) }</td>
+						<td class="num">{ fmt.Sprint(s.Fail) }</td>
+						<td class="num">{ fmt.Sprint(s.FailCritical) }</td>
+						<td class="num">{ fmt.Sprint(s.FailHigh) }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}
+
+templ keysTab(assetID int64, keys []db.HostKey) {
+	if len(keys) == 0 {
+		<p class="muted">This asset has no upload keys. Its reports come from the file share import.</p>
+	} else {
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Created</th><th>Last used</th><th>Status</th></tr></thead>
+				<tbody>
+					for _, k := range keys {
+						<tr>
+							<td>{ k.CreatedAt.Format("2006-01-02 15:04") }</td>
+							<td>{ ago(k.LastUsedAt) }</td>
+							<td>
+								if k.RevokedAt != nil {
+									Revoked { k.RevokedAt.Format("2006-01-02") }
+								} else {
+									Active
+								}
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		<form method="post" action={ templ.SafeURL(fmt.Sprintf("/assets/%d/revoke-keys", assetID)) } class="stack">
+			<p class="small">Revoking stops this machine from uploading until it enrolls again with the enrollment token.</p>
+			<button type="submit" class="button danger">Revoke all keys</button>
+		</form>
+	}
+}
+
+templ auditPage(user *auth.User, rows []db.AuditLog) {
+	@layout("Audit log", user) {
+		<h1>Audit log</h1>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Time</th><th>Who</th><th>What</th><th>Target</th><th>Detail</th></tr></thead>
+				<tbody>
+					for _, r := range rows {
+						<tr>
+							<td class="small">{ r.At.Format("2006-01-02 15:04:05") }</td>
+							<td>{ r.Actor }</td>
+							<td>{ r.Action }</td>
+							<td>{ r.Target }</td>
+							<td class="small">{ r.Detail }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
