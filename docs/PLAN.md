@@ -57,7 +57,7 @@ scans. It:
 3. **History and dashboards** – trends per machine, check and ISO control; daily aggregates. *(done)*
 4. **SBOM and CVE** – Grype, MSRC, KEV/EPSS, offline bundle. *(done)*
 5. **Priority** – tags, criticality, exposure, buckets, risk acceptance, audit log UI, Ansible export. *(done; end-of-life software is not scored yet: no data source)*
-6. **Inventory mode and alerts** – AD import, never-scanned list, webhooks (Slack/Mattermost).
+6. **Inventory mode and alerts** – AD import, never-scanned list, webhooks (Slack/Mattermost). *(done)*
 
 ## API (v1)
 

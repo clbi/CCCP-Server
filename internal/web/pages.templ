@@ -31,8 +31,10 @@ templ layout(title string, user *auth.User) {
 						<a href="/vulnerabilities">Vulnerabilities</a>
 						<a href="/priority">Priority</a>
 						<a href="/risk">Accepted risks</a>
+						<a href="/inventory">Inventory</a>
 						if user.IsAdmin() {
 							<a href="/audit">Audit log</a>
+							<a href="/settings">Settings</a>
 						}
 					</nav>
 					<form method="post" action="/logout" class="who">
@@ -81,7 +83,7 @@ templ localForm(next string) {
 	</form>
 }
 
-templ assetsPage(user *auth.User, q string, rows []db.ListAssetsRow) {
+templ assetsPage(user *auth.User, q, kind string, rows []db.ListAssetsByKindRow) {
 	@layout("Assets", user) {
 		<div class="bar">
 			<h1>Assets <span class="muted">{ fmt.Sprint(len(rows)) }</span></h1>
@@ -91,6 +93,7 @@ templ assetsPage(user *auth.User, q string, rows []db.ListAssetsRow) {
 				value={ q }
 				placeholder="Filter by name or OS"
 				hx-get="/assets"
+				hx-include="#kind-filter input"
 				hx-trigger="input changed delay:300ms, search"
 				hx-target="#asset-rows"
 				hx-select="#asset-rows"
@@ -98,11 +101,19 @@ templ assetsPage(user *auth.User, q string, rows []db.ListAssetsRow) {
 				hx-push-url="true"
 			/>
 		</div>
+		<div id="kind-filter" class="filters">
+			<a href="/assets" class={ templ.KV("active", kind == "") }>All</a>
+			<a href="/assets?kind=host" class={ templ.KV("active", kind == "host") }>Machines</a>
+			<a href="/assets?kind=tenant" class={ templ.KV("active", kind == "tenant") }>Tenants</a>
+			if kind != "" {
+				<input type="hidden" name="kind" value={ kind }/>
+			}
+		</div>
 		@assetTable(rows)
 	}
 }
 
-templ assetTable(rows []db.ListAssetsRow) {
+templ assetTable(rows []db.ListAssetsByKindRow) {
 	<div id="asset-rows" class="table-wrap">
 		if len(rows) == 0 {
 			<p class="muted">No assets yet. Machines appear here when they enroll and upload their first report, or when reports are imported from the file share.</p>
@@ -127,6 +138,9 @@ templ assetTable(rows []db.ListAssetsRow) {
 								<a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", r.ID)) }>{ r.DisplayName }</a>
 								if r.Kind == "tenant" {
 									<span class="tag">tenant</span>
+								}
+								if r.LastScanAt == nil && r.DirSource != "" {
+									<span class="tag">never scanned</span>
 								}
 								<div class="muted small">{ r.Fqdn }</div>
 							</td>

@@ -49,7 +49,7 @@ imported every `CCCP_IMPORT_INTERVAL`; the folder is never written to.
 - **Dashboard**: machines, how many reported in the last week, average score, machines with critical and
   high failures, new failures and fixes in the last 7 days, trend charts (30 days to 3 years), the most failed
   checks and the ISO 27002 controls with most failing machines, each compared with 30 days ago.
-- **Assets**: every machine and tenant with its checks, applications, SBOM, score trend, status changes and scan
+- **Assets**: every machine and tenant (Microsoft 365 / Entra ID / Azure scans, under their own filter) with its checks, applications, SBOM, score trend, status changes and scan
   history.
 - **Checks**: every check with how many machines pass and fail it, its trend and the machines failing it.
 - **Controls**: every ISO/IEC 27002:2022 control assessed by checks, with compliant and failing machines over time.
@@ -117,6 +117,28 @@ A dynamic inventory script, with `CCCP_ANSIBLE_TOKEN` set on the server:
 [ "$1" = "--host" ] && { echo '{}'; exit 0; }
 exec curl -fsS -H "Authorization: Bearer $CCCP_ANSIBLE_TOKEN" "https://cccp.example.com/ansible/inventory.json"
 ```
+
+## Inventory
+
+With `CCCP_INVENTORY=true` the server also knows machines that never reported. It reads the computer accounts
+of Active Directory over LDAP (`CCCP_LDAP_URL`, `CCCP_LDAP_BIND_DN`, `CCCP_LDAP_PASSWORD`, `CCCP_LDAP_BASE_DN`;
+every `CCCP_LDAP_INTERVAL`), or an administrator uploads a CSV export on the Inventory page:
+
+```powershell
+Get-ADComputer -Filter * -Properties DNSHostName,OperatingSystem,LastLogonDate |
+    Select Name,DNSHostName,OperatingSystem,Enabled,LastLogonDate,DistinguishedName |
+    Export-Csv computers.csv -NoTypeInformation
+```
+
+Machines are matched by FQDN, so a machine that later reports joins its directory entry. The Inventory page
+lists machines that never reported, went silent (`CCCP_SILENT_DAYS`), are disabled or gone from the
+directory, or report but are not in it.
+
+## Alerts
+
+Administrators add Slack or Mattermost incoming webhooks under Settings. A webhook gets one message when
+machines get new known exploited vulnerabilities (CISA KEV, not counting accepted risks) and when machines stop
+reporting for N days. Each event is sent once; a new webhook first gets a summary of how things stand.
 
 ## Develop
 

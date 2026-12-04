@@ -10,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/clbi/CCCP-Server/internal/alerts"
 	"github.com/clbi/CCCP-Server/internal/api"
 	"github.com/clbi/CCCP-Server/internal/auth"
 	"github.com/clbi/CCCP-Server/internal/config"
+	"github.com/clbi/CCCP-Server/internal/directory"
 	"github.com/clbi/CCCP-Server/internal/fileimport"
 	"github.com/clbi/CCCP-Server/internal/ingest"
 	"github.com/clbi/CCCP-Server/internal/jobs"
@@ -28,6 +30,7 @@ type Server struct {
 	Auth    *auth.Auth
 	Store   *ingest.Store
 	Grype   *vuln.Grype
+	Alerts  *alerts.Notifier
 	Handler http.Handler
 }
 
@@ -58,7 +61,9 @@ func New(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.L
 	})
 	(&api.API{Pool: pool, Store: s.Store, EnrollmentToken: cfg.EnrollmentToken, MaxUploadBytes: cfg.MaxUploadBytes, Log: log}).Register(mux)
 	a.Register(mux)
-	(&web.Web{Pool: pool, Auth: a, Log: log, AnsibleToken: cfg.AnsibleToken}).Register(mux)
+	s.Alerts = &alerts.Notifier{Pool: pool, Log: log, BaseURL: cfg.BaseURL, Client: &http.Client{Timeout: 30 * time.Second}}
+	(&web.Web{Pool: pool, Auth: a, Log: log, AnsibleToken: cfg.AnsibleToken, Inventory: cfg.InventoryMode,
+		LDAPEnabled: cfg.LDAP.URL != "", SilentDays: cfg.SilentDays, Alerts: s.Alerts}).Register(mux)
 
 	// Browser form posts from other sites are refused (Sec-Fetch-Site / Origin checks). Machine clients send
 	// neither header and are not affected.
@@ -83,6 +88,14 @@ func (s *Server) StartJobs(ctx context.Context) {
 		Name: "vuln-match", LockID: 7305, Interval: s.Cfg.VulnMatchInterval,
 		Run: (&jobs.VulnMatch{Pool: s.Pool, Log: s.Log, Grype: s.Grype, Reload: s.Grype.ReloadIfChanged}).Run,
 	}}
+	list = append(list, jobs.Job{Name: "alerts", LockID: 7307, Interval: 10 * time.Minute, Run: s.Alerts.Run})
+	if s.Cfg.InventoryMode && s.Cfg.LDAP.URL != "" {
+		l := s.Cfg.LDAP
+		d := &jobs.DirectorySync{Pool: s.Pool, Log: s.Log, LDAP: directory.LDAPConfig{
+			URL: l.URL, BindDN: l.BindDN, Password: l.Password, BaseDN: l.BaseDN, Filter: l.Filter, StartTLS: l.StartTLS, CAFile: l.CAFile,
+		}}
+		list = append(list, jobs.Job{Name: "directory", LockID: 7308, Interval: l.Interval, Run: d.Run})
+	}
 	if !s.Cfg.VulnOffline {
 		feeds := &jobs.VulnFeeds{
 			Pool: s.Pool, Log: s.Log, Grype: s.Grype, HTTP: &http.Client{Timeout: 10 * time.Minute}, MSRCMonths: s.Cfg.MSRCMonths,

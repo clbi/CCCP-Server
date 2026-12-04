@@ -39,6 +39,10 @@ type Config struct {
 
 	// InventoryMode turns on the asset inventory features (directory import, "never scanned"). CCCP_INVENTORY.
 	InventoryMode bool
+	// SilentDays: a machine that has not reported for this long is "silent". CCCP_SILENT_DAYS, default 7.
+	SilentDays int
+	// LDAP reads computer accounts from Active Directory in inventory mode (off when CCCP_LDAP_URL is empty).
+	LDAP LDAPConfig
 
 	// Vulnerability data. The Grype database (about 1 GB) is kept in DataDir.
 	DataDir            string        // CCCP_DATA_DIR, default /var/lib/cccp
@@ -63,6 +67,18 @@ type OIDCConfig struct {
 	AdminValues  []string // CCCP_OIDC_ADMIN_VALUES, comma separated
 	ReaderValues []string // CCCP_OIDC_READER_VALUES, comma separated
 	Scopes       []string // CCCP_OIDC_SCOPES, default "openid,profile,email"
+}
+
+// LDAPConfig is the directory to import computers from.
+type LDAPConfig struct {
+	URL      string        // CCCP_LDAP_URL: ldaps://dc.corp.example or ldap://dc.corp.example (StartTLS)
+	BindDN   string        // CCCP_LDAP_BIND_DN: a read-only account, e.g. CN=cccp,OU=Service,DC=corp,DC=example
+	Password string        // CCCP_LDAP_PASSWORD
+	BaseDN   string        // CCCP_LDAP_BASE_DN: DC=corp,DC=example
+	Filter   string        // CCCP_LDAP_FILTER, default (objectCategory=computer)
+	StartTLS bool          // CCCP_LDAP_STARTTLS, default true (for ldap:// URLs)
+	CAFile   string        // CCCP_LDAP_CA_FILE: PEM file of the CA that signs the domain controllers
+	Interval time.Duration // CCCP_LDAP_INTERVAL, default 6h
 }
 
 // Enabled reports whether OIDC sign-in is configured.
@@ -130,6 +146,11 @@ func Load(getenv func(string) string) (Config, error) {
 		MSRCMonths: num("CCCP_MSRC_MONTHS", 24),
 
 		AnsibleToken: get("CCCP_ANSIBLE_TOKEN", ""),
+		SilentDays:   num("CCCP_SILENT_DAYS", 7),
+		LDAP: LDAPConfig{
+			URL: get("CCCP_LDAP_URL", ""), BindDN: get("CCCP_LDAP_BIND_DN", ""), Password: getenv("CCCP_LDAP_PASSWORD"),
+			BaseDN: get("CCCP_LDAP_BASE_DN", ""), Filter: get("CCCP_LDAP_FILTER", ""), CAFile: get("CCCP_LDAP_CA_FILE", ""),
+		},
 	}
 	dur := func(k, def string, min time.Duration) time.Duration {
 		d, err := time.ParseDuration(get(k, def))
@@ -145,6 +166,24 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, fmt.Errorf("CCCP_VULN_OFFLINE: %q is not true or false", get("CCCP_VULN_OFFLINE", "")))
 	} else {
 		c.VulnOffline = b
+	}
+	c.LDAP.Interval = dur("CCCP_LDAP_INTERVAL", "6h", 5*time.Minute)
+	if b, err := strconv.ParseBool(get("CCCP_LDAP_STARTTLS", "true")); err != nil {
+		errs = append(errs, fmt.Errorf("CCCP_LDAP_STARTTLS: %q is not true or false", get("CCCP_LDAP_STARTTLS", "")))
+	} else {
+		c.LDAP.StartTLS = b
+	}
+	if c.LDAP.URL != "" {
+		u := strings.ToLower(c.LDAP.URL)
+		if !strings.HasPrefix(u, "ldap://") && !strings.HasPrefix(u, "ldaps://") {
+			errs = append(errs, errors.New("CCCP_LDAP_URL must start with ldaps:// or ldap://"))
+		}
+		if c.LDAP.BaseDN == "" {
+			errs = append(errs, errors.New("CCCP_LDAP_BASE_DN is required when CCCP_LDAP_URL is set"))
+		}
+	}
+	if c.SilentDays < 1 {
+		c.SilentDays = 1
 	}
 	if c.MSRCMonths < 1 {
 		c.MSRCMonths = 1

@@ -1,0 +1,152 @@
+package web
+
+import (
+	"fmt"
+
+	"github.com/clbi/CCCP-Server/internal/auth"
+)
+
+templ inventoryPageT(user *auth.User, v inventoryView) {
+	@layout("Inventory", user) {
+		<h1>Inventory</h1>
+		if !v.Enabled {
+			<p class="card top-gap">
+				Inventory mode is off. Set <code>CCCP_INVENTORY=true</code> to import the computers of your Active Directory
+				(over LDAP with <code>CCCP_LDAP_URL</code>, or from a CSV export) and see which machines never reported,
+				which went silent and which are disabled or gone from the directory.
+			</p>
+		} else {
+			if v.Imported != "" {
+				<p class="card top-gap">Imported: { v.Imported }.</p>
+			}
+			if v.ImportError != "" {
+				<p class="error top-gap">{ v.ImportError }</p>
+			}
+			<section class="tiles top-gap">
+				@tile("Machines", fmt.Sprint(v.Counts.Hosts), "")
+				for _, view := range inventoryViews {
+					@tileLink(viewTitle(view, v.SilentDays), fmt.Sprint(v.count(view)), sevClass("High", v.count(view)), "/inventory?view="+view)
+				}
+				@tileLink("Tenants", fmt.Sprint(v.Counts.Tenants), "", "/assets?kind=tenant")
+			</section>
+			<h2>{ viewTitle(v.View, v.SilentDays) }</h2>
+			if len(v.Rows) == 0 {
+				<p class="muted">None.</p>
+			} else {
+				<div class="table-wrap">
+					<table>
+						<thead><tr><th>Machine</th><th>OS</th><th>Last report</th><th>Last logon (directory)</th><th>In directory</th></tr></thead>
+						<tbody>
+							for _, a := range v.Rows {
+								<tr>
+									<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", a.ID)) }>{ a.DisplayName }</a><div class="muted small">{ a.Fqdn }</div></td>
+									<td class="small">
+										if a.Os != "" {
+											{ a.Os }
+										} else {
+											{ a.DirOs }
+										}
+									</td>
+									<td class="small">{ ago(a.LastScanAt) }</td>
+									<td class="small">{ ago(a.DirLastLogon) }</td>
+									<td class="small">
+										switch {
+											case a.DirSource == "":
+												no
+											case !a.DirEnabled:
+												disabled
+											default:
+												{ a.DirSource }, seen { ago(a.DirSeenAt) }
+										}
+									</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+			<h2>Directory import</h2>
+			if v.LDAP {
+				<p class="muted small">Computers are read from Active Directory over LDAP every few hours (<code>CCCP_LDAP_INTERVAL</code>).</p>
+			}
+			if user.IsAdmin() {
+				<form method="post" action="/inventory/import" enctype="multipart/form-data" class="card stack">
+					<p class="small">
+						Or upload a CSV export, made on a domain-joined computer with:
+						<br/><code>Get-ADComputer -Filter * -Properties DNSHostName,OperatingSystem,LastLogonDate | Select Name,DNSHostName,OperatingSystem,Enabled,LastLogonDate,DistinguishedName | Export-Csv computers.csv -NoTypeInformation</code>
+					</p>
+					<input type="file" name="file" accept=".csv,text/csv" required/>
+					<button type="submit" class="button primary">Import</button>
+				</form>
+			}
+		}
+	}
+}
+
+templ settingsPage(user *auth.User, v webhooksView) {
+	@layout("Settings", user) {
+		<h1>Settings</h1>
+		<p class="top-gap"><a href="/settings/priority">Priority weights →</a></p>
+		<h2>Webhooks</h2>
+		<p class="muted small">Slack and Mattermost incoming webhooks. Each gets a message when a machine gets a known exploited vulnerability, or stops reporting. Every event is sent once.</p>
+		if v.Note != "" {
+			<p class="card">{ v.Note }</p>
+		}
+		if v.Err != "" {
+			<p class="error">{ v.Err }</p>
+		}
+		if len(v.Hooks) > 0 {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Name</th><th>Posts to</th><th>Alerts</th><th>Last message</th><th></th></tr></thead>
+					<tbody>
+						for _, hk := range v.Hooks {
+							<tr>
+								<td>{ hk.Name } <span class="tag">{ hk.Kind }</span></td>
+								<td class="small"><code>{ webhookHost(hk.Url) }</code></td>
+								<td class="small">
+									if hk.OnKev {
+										new KEV hits
+										<br/>
+									}
+									if hk.OnSilent {
+										silent { fmt.Sprint(hk.SilentDays) } days
+									}
+								</td>
+								<td class="small">
+									{ ago(hk.LastSentAt) }
+									if hk.LastError != "" {
+										<div class="error">{ hk.LastError }</div>
+									}
+								</td>
+								<td class="small">
+									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/settings/webhooks/%d/test", hk.ID)) }><button type="submit" class="link">Send test</button></form>
+									<form method="post" action={ templ.SafeURL(fmt.Sprintf("/settings/webhooks/%d/delete", hk.ID)) }><button type="submit" class="link">Delete</button></form>
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+		<details class="top-gap" open?={ len(v.Hooks) == 0 }>
+			<summary>Add a webhook</summary>
+			<form method="post" action="/settings/webhooks" class="card stack">
+				<label>Name <input name="name" required maxlength="100" placeholder="#security"/></label>
+				<label>Incoming webhook URL <input name="url" type="url" required placeholder="https://hooks.slack.com/services/…"/></label>
+				<label>
+					Kind
+					<select name="kind">
+						<option value="">Guess from the URL</option>
+						<option value="slack">Slack</option>
+						<option value="mattermost">Mattermost</option>
+					</select>
+				</label>
+				<label><span><input type="checkbox" name="on_kev" value="1" checked/> New known exploited vulnerabilities (CISA KEV)</span></label>
+				<label><span><input type="checkbox" name="on_silent" value="1" checked/> Machines that stop reporting</span></label>
+				<label>Silent after days <input name="silent_days" type="number" min="1" max="365" value="7" required/></label>
+				<button type="submit" class="button primary">Add and send a first message</button>
+			</form>
+		</details>
+	}
+}
