@@ -1,0 +1,83 @@
+// Package server wires the HTTP handlers, sign-in and background jobs together.
+package server
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/clbi/CCCP-Server/internal/api"
+	"github.com/clbi/CCCP-Server/internal/auth"
+	"github.com/clbi/CCCP-Server/internal/config"
+	"github.com/clbi/CCCP-Server/internal/fileimport"
+	"github.com/clbi/CCCP-Server/internal/ingest"
+	"github.com/clbi/CCCP-Server/internal/jobs"
+	"github.com/clbi/CCCP-Server/internal/web"
+)
+
+// Server is a configured CCCP server.
+type Server struct {
+	Cfg     config.Config
+	Pool    *pgxpool.Pool
+	Log     *slog.Logger
+	Auth    *auth.Auth
+	Store   *ingest.Store
+	Handler http.Handler
+}
+
+// New builds the server. It does not start listening or start jobs.
+func New(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*Server, error) {
+	a, err := auth.New(ctx, pool, cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{Cfg: cfg, Pool: pool, Log: log, Auth: a, Store: &ingest.Store{Pool: pool}}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := pool.Ping(ctx); err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	(&api.API{Pool: pool, Store: s.Store, EnrollmentToken: cfg.EnrollmentToken, MaxUploadBytes: cfg.MaxUploadBytes, Log: log}).Register(mux)
+	a.Register(mux)
+	(&web.Web{Pool: pool, Auth: a, Log: log}).Register(mux)
+
+	// Browser form posts from other sites are refused (Sec-Fetch-Site / Origin checks). Machine clients send
+	// neither header and are not affected.
+	cop := http.NewCrossOriginProtection()
+	s.Handler = securityHeaders(cop.Handler(a.Middleware(mux)))
+	return s, nil
+}
+
+// StartJobs starts the background jobs.
+func (s *Server) StartJobs(ctx context.Context) {
+	r := &jobs.Runner{Pool: s.Pool, Log: s.Log}
+	list := []jobs.Job{{
+		Name: "retention", LockID: 7301, Interval: 6 * time.Hour,
+		Run: (&jobs.Retention{Pool: s.Pool, Log: s.Log, ScanRetention: s.Cfg.ScanRetention, RawRetention: s.Cfg.RawRetention}).Run,
+	}}
+	if s.Cfg.ImportDir != "" {
+		im := &fileimport.Importer{Dir: s.Cfg.ImportDir, Pool: s.Pool, Store: s.Store, Log: s.Log, MaxSize: s.Cfg.MaxUploadBytes, MinAge: 30 * time.Second}
+		list = append(list, jobs.Job{Name: "file-import", LockID: 7302, Interval: s.Cfg.ImportInterval, Run: im.Run})
+	}
+	r.Start(ctx, list...)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
