@@ -2,10 +2,29 @@
 
 Central server for [ComplianceCheckerCrossPlatform (CCCP / WinCompliance)](https://github.com/clbi/ComplianceCheckerCrossPlatform-CCCP):
 collects scan reports and SBOMs from computers and Microsoft 365/Entra/Azure tenants, keeps their history and
-shows it in a web interface with dashboards and trends. Coming milestones match installed software against known vulnerabilities, tell you
-which machines to patch first and hand those lists to Ansible. See [docs/PLAN.md](docs/PLAN.md).
+shows it in a web interface with dashboards and trends. It matches installed software against known vulnerabilities, tells you
+which machines to patch first and hands those lists to Ansible. See [docs/PLAN.md](docs/PLAN.md).
 
 One slim Go binary in a distroless container; the only dependency is PostgreSQL (your own, or Supabase).
+
+![Dashboard: estate score, machines with critical and high failures, what to patch first and trends](docs/screenshots/dashboard.png)
+
+<table>
+<tr>
+<td width="50%"><a href="docs/screenshots/priority.png"><img src="docs/screenshots/priority.png" alt="Priority: every machine in a bucket with the reason"></a><br><b>Priority</b>: which machines to patch first, and why</td>
+<td width="50%"><a href="docs/screenshots/vulnerabilities.png"><img src="docs/screenshots/vulnerabilities.png" alt="Vulnerabilities with KEV, CVSS and EPSS"></a><br><b>Vulnerabilities</b>: known exploited CVEs first, with CVSS and EPSS</td>
+</tr>
+<tr>
+<td><a href="docs/screenshots/asset.png"><img src="docs/screenshots/asset.png" alt="A machine with its score trend and failing checks"></a><br><b>A machine</b>: score trend, failing checks, software and history</td>
+<td><a href="docs/screenshots/assets.png"><img src="docs/screenshots/assets.png" alt="Every machine and tenant with its score"></a><br><b>Assets</b>: every machine and tenant with its score</td>
+</tr>
+<tr>
+<td><a href="docs/screenshots/controls.png"><img src="docs/screenshots/controls.png" alt="ISO 27002 controls with compliant and failing machines"></a><br><b>Controls</b>: ISO/IEC 27002:2022 across the estate</td>
+<td><a href="docs/screenshots/inventory.png"><img src="docs/screenshots/inventory.png" alt="Machines in Active Directory that never reported"></a><br><b>Inventory</b>: machines in Active Directory that never reported</td>
+</tr>
+</table>
+
+<sub>Screenshots from a demo installation with made-up machines.</sub>
 
 ## Run it
 
