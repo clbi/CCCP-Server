@@ -47,6 +47,10 @@ type Config struct {
 	MSRCMonths         int           // CCCP_MSRC_MONTHS, default 24: months of Windows updates to read
 	VulnMatchInterval  time.Duration // CCCP_VULN_MATCH_INTERVAL, default 10m
 
+	// AnsibleToken lets a dynamic inventory script read /ansible/inventory.json without signing in.
+	// CCCP_ANSIBLE_TOKEN; empty: only signed-in users can download inventories.
+	AnsibleToken string
+
 	SecureCookies bool // true when BaseURL is https
 }
 
@@ -124,6 +128,8 @@ func Load(getenv func(string) string) (Config, error) {
 
 		DataDir:    get("CCCP_DATA_DIR", "/var/lib/cccp"),
 		MSRCMonths: num("CCCP_MSRC_MONTHS", 24),
+
+		AnsibleToken: get("CCCP_ANSIBLE_TOKEN", ""),
 	}
 	dur := func(k, def string, min time.Duration) time.Duration {
 		d, err := time.ParseDuration(get(k, def))
@@ -160,6 +166,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.EnrollmentToken != "" && len(c.EnrollmentToken) < 24 {
 		errs = append(errs, errors.New("CCCP_ENROLLMENT_TOKEN must be at least 24 characters"))
+	}
+	if c.AnsibleToken != "" && len(c.AnsibleToken) < 24 {
+		errs = append(errs, errors.New("CCCP_ANSIBLE_TOKEN must be at least 24 characters"))
 	}
 	if c.AdminPassword != "" && len(c.AdminPassword) < 12 {
 		errs = append(errs, errors.New("CCCP_ADMIN_PASSWORD must be at least 12 characters"))

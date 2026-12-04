@@ -35,6 +35,8 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 			@tile("Machines with high failures", fmt.Sprint(v.Now.AssetsWithHigh), sevClass("High", v.Now.AssetsWithHigh))
 			@tile("New failures, 7 days", fmt.Sprint(v.Changes.NewFailures), "")
 			@tile("Fixed, 7 days", fmt.Sprint(v.Changes.Fixed), "")
+			@tileLink("Patch now", fmt.Sprint(v.Buckets["patch-now"]), "tile-patch-now", "/priority?bucket=patch-now")
+			@tileLink("High priority", fmt.Sprint(v.Buckets["high"]), "tile-high", "/priority?bucket=high")
 			@tileLink("Machines with known exploited CVEs", fmt.Sprint(v.Vulns.AssetsWithKev), sevClass("Critical", v.Vulns.AssetsWithKev), "/vulnerabilities?kev=1")
 			@tileLink("Machines with critical CVEs", fmt.Sprint(v.Vulns.AssetsWithCritical), sevClass("High", v.Vulns.AssetsWithCritical), "/vulnerabilities")
 		</section>
@@ -273,6 +275,7 @@ templ checkPage(user *auth.User, v checkView) {
 				</table>
 			</div>
 		}
+		@riskSection(user, "check", v.Check.ID, "/checks/"+v.Check.ID, v.Failing, v.Accepts)
 	}
 }
 

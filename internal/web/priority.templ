@@ -1,0 +1,340 @@
+package web
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/clbi/CCCP-Server/internal/auth"
+	"github.com/clbi/CCCP-Server/internal/db"
+	"github.com/clbi/CCCP-Server/internal/priority"
+)
+
+templ bucketBadge(b string) {
+	<span class={ "bucket", "bucket-" + b }>{ bucketLabel(b) }</span>
+}
+
+templ priorityPage(user *auth.User, v priorityView) {
+	@layout("Priority", user) {
+		<div class="bar">
+			<h1>Priority <span class="muted">{ fmt.Sprint(len(v.Rows)) }</span></h1>
+			<input
+				type="search"
+				name="q"
+				value={ v.Filter.Q }
+				placeholder="Filter by name or OS"
+				hx-get="/priority"
+				hx-include="#priority-filters input"
+				hx-trigger="input changed delay:300ms, search"
+				hx-target="#priority-rows"
+				hx-select="#priority-rows"
+				hx-swap="outerHTML"
+				hx-push-url="true"
+			/>
+		</div>
+		<section class="tiles">
+			for _, b := range priority.Buckets {
+				@tileLink(bucketLabel(b), fmt.Sprint(v.Buckets[b]), "tile-"+b, string(v.Filter.with("bucket", b)))
+			}
+		</section>
+		<div id="priority-filters" class="filters top-gap">
+			<a href={ v.Filter.with("bucket", "") } class={ templ.KV("active", v.Filter.Bucket == "") }>All buckets</a>
+			for _, b := range priority.Buckets {
+				<a href={ v.Filter.with("bucket", b) } class={ templ.KV("active", v.Filter.Bucket == b) }>{ bucketLabel(b) }</a>
+			}
+			for _, k := range []string{"bucket", "tag", "family"} {
+				if val := map[string]string{"bucket": v.Filter.Bucket, "tag": v.Filter.Tag, "family": v.Filter.Family}[k]; val != "" {
+					<input type="hidden" name={ k } value={ val }/>
+				}
+			}
+		</div>
+		<div class="filters">
+			<a href={ v.Filter.with("family", "") } class={ templ.KV("active", v.Filter.Family == "") }>Any OS</a>
+			for _, f := range []string{"Windows", "Linux", "macOS"} {
+				<a href={ v.Filter.with("family", f) } class={ templ.KV("active", strings.EqualFold(v.Filter.Family, f)) }>{ f }</a>
+			}
+		</div>
+		if len(v.Tags) > 0 {
+			<div class="filters">
+				<a href={ v.Filter.with("tag", "") } class={ templ.KV("active", v.Filter.Tag == "") }>Any tag</a>
+				for _, t := range v.Tags {
+					<a href={ v.Filter.with("tag", t.Tag) } class={ templ.KV("active", v.Filter.Tag == t.Tag) }>{ t.Tag } <span class="muted">{ fmt.Sprint(t.Assets) }</span></a>
+				}
+			</div>
+		}
+		<p class="small">
+			Ansible inventory of this list:
+			<a href={ v.Filter.export("ini") + "&download=1" }>INI</a> ·
+			<a href={ v.Filter.export("yml") + "&download=1" }>YAML</a> ·
+			<a href={ v.Filter.export("csv") + "&download=1" }>CSV</a> ·
+			<a href={ v.Filter.export("json") }>dynamic inventory (JSON)</a>
+		</p>
+		<div id="priority-rows" class="table-wrap">
+			if len(v.Rows) == 0 {
+				<p class="muted pad">No machines match.</p>
+			} else {
+				<table>
+					<thead><tr><th>Bucket</th><th class="num">Score</th><th>Machine</th><th>Why</th><th>Criticality</th><th>Exposure</th><th>Tags</th></tr></thead>
+					<tbody>
+						for _, a := range v.Rows {
+							<tr>
+								<td>@bucketBadge(a.Bucket)</td>
+								<td class="num">{ scoreText(a.RiskScore) }</td>
+								<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", a.ID)) }>{ a.DisplayName }</a><div class="muted small">{ a.Os }</div></td>
+								<td class="small">{ a.RiskReason }</td>
+								<td class="small">{ a.Criticality }</td>
+								<td class="small">{ a.Exposure }</td>
+								<td class="small">
+									for _, t := range a.Tags {
+										<span class="tag">{ t }</span>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</div>
+		<p class="muted small">
+			The score comes from each machine's worst open vulnerability (CVSS, EPSS, known exploited) or failing check,
+			plus a little for each further serious finding, weighted by criticality and exposure. Machines tagged
+			internet-facing or critical with a known exploited or CVSS 9+ vulnerability are always Patch now; others
+			move up one bucket. Accepted risks are left out.
+			if user.IsAdmin() {
+				<a href="/settings/priority">Change the weights</a>.
+			}
+		</p>
+	}
+}
+
+templ propertiesTab(user *auth.User, v assetView) {
+	<section class="card">
+		<div class="bar">
+			<h2>Priority @bucketBadge(v.Asset.Bucket)</h2>
+			<span class="muted small">score { scoreText(v.Asset.RiskScore) } · { ago(v.Asset.PriorityAt) }</span>
+		</div>
+		if v.Asset.RiskReason != "" {
+			<p>{ v.Asset.RiskReason }</p>
+		} else {
+			<p class="muted">No open vulnerabilities or failing checks count towards the priority.</p>
+		}
+	</section>
+	if user.IsAdmin() {
+		<form method="post" action={ templ.SafeURL(fmt.Sprintf("/assets/%d/properties", v.Asset.ID)) } class="card stack top-gap">
+			<label>
+				Criticality
+				<select name="criticality">
+					for _, c := range priority.Criticalities {
+						<option value={ c } selected?={ c == v.Asset.Criticality }>{ c }</option>
+					}
+				</select>
+			</label>
+			<label>
+				Exposure
+				<select name="exposure">
+					for _, e := range priority.Exposures {
+						<option value={ e } selected?={ e == v.Asset.Exposure }>{ e }</option>
+					}
+				</select>
+			</label>
+			<label>
+				Tags <span class="muted small">separated by spaces; they become Ansible groups. internet-facing and critical raise the priority.</span>
+				<input name="tags" value={ strings.Join(v.Tags, " ") } maxlength="2000"/>
+			</label>
+			<label>Owner <input name="owner" value={ v.Asset.Owner } maxlength="200"/></label>
+			<label>Notes <textarea name="notes" rows="4" maxlength="4000">{ v.Asset.Notes }</textarea></label>
+			<button type="submit" class="button primary">Save</button>
+		</form>
+	} else {
+		<section class="facts top-gap">
+			@fact("Criticality", v.Asset.Criticality)
+			@fact("Exposure", v.Asset.Exposure)
+			@fact("Tags", strings.Join(v.Tags, ", "))
+			@fact("Owner", v.Asset.Owner)
+		</section>
+		if v.Asset.Notes != "" {
+			<p class="card">{ v.Asset.Notes }</p>
+		}
+	}
+}
+
+type assetChoice struct {
+	ID   int64
+	Name string
+}
+
+templ riskSection(user *auth.User, kind, ref, back string, choices []assetChoice, rows []db.ListRiskAcceptancesRow) {
+	<h2>Risk acceptance</h2>
+	if len(rows) > 0 {
+		@riskTable(user, rows, false)
+	} else {
+		<p class="muted">Not accepted anywhere.</p>
+	}
+	if user.IsAdmin() {
+		<details class="top-gap">
+			<summary>Accept this risk</summary>
+			<form method="post" action="/risk" class="card stack">
+				<input type="hidden" name="kind" value={ kind }/>
+				<input type="hidden" name="ref" value={ ref }/>
+				<input type="hidden" name="back" value={ back }/>
+				<label>
+					Where
+					<select name="asset">
+						<option value="all">All machines</option>
+						for _, c := range choices {
+							<option value={ fmt.Sprint(c.ID) }>{ c.Name }</option>
+						}
+					</select>
+				</label>
+				<label>Reason <span class="muted small">why the risk is acceptable and what limits it</span><textarea name="reason" rows="3" minlength="10" maxlength="4000" required></textarea></label>
+				<label>Until <input type="date" name="expires" value={ defaultDate() } required/></label>
+				<button type="submit" class="button primary">Accept risk</button>
+			</form>
+		</details>
+	}
+}
+
+templ riskTable(user *auth.User, rows []db.ListRiskAcceptancesRow, showRef bool) {
+	<div class="table-wrap">
+		<table>
+			<thead>
+				<tr>
+					if showRef {
+						<th>What</th>
+					}
+					<th>Where</th><th>Reason</th><th>Until</th><th>By</th><th>State</th><th></th>
+				</tr>
+			</thead>
+			<tbody>
+				for _, r := range rows {
+					<tr class={ templ.KV("muted", !r.Active) }>
+						if showRef {
+							<td>
+								if r.Kind == "vuln" {
+									<a href={ vulnURL(r.Ref) }>{ r.Ref }</a>
+								} else {
+									<a href={ templ.SafeURL("/checks/" + r.Ref) }>{ r.Ref }</a>
+								}
+							</td>
+						}
+						<td>
+							if r.AssetID != nil {
+								<a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", *r.AssetID)) }>{ r.AssetName }</a>
+							} else {
+								All machines
+							}
+						</td>
+						<td class="small">{ r.Reason }</td>
+						<td class="small">{ r.ExpiresOn.Format("2006-01-02") }</td>
+						<td class="small">{ r.CreatedBy }<div class="muted">{ r.CreatedAt.Format("2006-01-02") }</div></td>
+						<td class="small">
+							switch {
+								case r.RevokedAt != nil:
+									revoked by { deref(r.RevokedBy) }
+								case r.Active:
+									active
+								default:
+									expired
+							}
+						</td>
+						<td>
+							if r.Active && user.IsAdmin() {
+								<form method="post" action={ templ.SafeURL(fmt.Sprintf("/risk/%d/revoke", r.ID)) }><button type="submit" class="link">Revoke</button></form>
+							}
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}
+
+templ risksPage(user *auth.User, rows []db.ListRiskAcceptancesRow) {
+	@layout("Accepted risks", user) {
+		<div class="bar"><h1>Accepted risks <span class="muted">{ fmt.Sprint(len(rows)) }</span></h1></div>
+		if len(rows) == 0 {
+			<p class="muted">No risks accepted. Accept one from a vulnerability's or a check's page.</p>
+		} else {
+			@riskTable(user, rows, true)
+		}
+		<p class="muted small">An accepted vulnerability or failing check is left out of the priority until the end date. It still shows on the machine.</p>
+	}
+}
+
+templ numField(name, label string, value, def float64) {
+	<label>
+		{ label } <span class="muted small">default { f64(def) }</span>
+		<input name={ name } value={ f64(value) } inputmode="decimal" required/>
+	</label>
+}
+
+templ weightsPage(user *auth.User, v weightsView) {
+	@layout("Priority weights", user) {
+		<p><a href="/priority">← Priority</a></p>
+		<h1>Priority weights</h1>
+		if v.Err != "" {
+			<p class="error">{ v.Err }</p>
+		}
+		if v.Saved {
+			<p>Saved. Every machine has been scored again.</p>
+		}
+		<form method="post" action="/settings/priority" class="card stack">
+			<h2>Vulnerabilities</h2>
+			<p class="muted small">A vulnerability scores CVSS/10 × the CVSS weight + EPSS × the EPSS weight, plus the KEV weight when it is known exploited.</p>
+			@numField("cvss", "CVSS", v.W.CVSS, v.Defaults.CVSS)
+			@numField("epss", "EPSS", v.W.EPSS, v.Defaults.EPSS)
+			@numField("kev", "Known exploited (CISA KEV)", v.W.KEV, v.Defaults.KEV)
+			<h2>Failing checks</h2>
+			@numField("checkCritical", "Critical", v.W.CheckCritical, v.Defaults.CheckCritical)
+			@numField("checkHigh", "High", v.W.CheckHigh, v.Defaults.CheckHigh)
+			@numField("checkMedium", "Medium", v.W.CheckMedium, v.Defaults.CheckMedium)
+			@numField("checkLow", "Low", v.W.CheckLow, v.Defaults.CheckLow)
+			<h2>Many findings</h2>
+			@numField("breadth", "Points per further finding scoring at least Medium", v.W.Breadth, v.Defaults.Breadth)
+			@numField("breadthMax", "At most", v.W.BreadthMax, v.Defaults.BreadthMax)
+			<h2>Criticality multipliers</h2>
+			for _, c := range priority.Criticalities {
+				@numField("crit-"+c, c, v.W.Criticality[c], v.Defaults.Criticality[c])
+			}
+			<h2>Exposure multipliers</h2>
+			for _, e := range priority.Exposures {
+				@numField("exp-"+e, e, v.W.Exposure[e], v.Defaults.Exposure[e])
+			}
+			<h2>Buckets</h2>
+			@numField("patchNowAt", "Patch now from score", v.W.PatchNowAt, v.Defaults.PatchNowAt)
+			@numField("highAt", "High from score", v.W.HighAt, v.Defaults.HighAt)
+			@numField("mediumAt", "Medium from score", v.W.MediumAt, v.Defaults.MediumAt)
+			<div class="bar">
+				<button type="submit" class="button primary">Save and score again</button>
+				<button type="submit" name="reset" value="1" class="button">Reset to defaults</button>
+			</div>
+		</form>
+	}
+}
+
+templ auditPage(user *auth.User, q string, rows []db.AuditLog, older templ.SafeURL) {
+	@layout("Audit log", user) {
+		<div class="bar">
+			<h1>Audit log</h1>
+			<form method="get" action="/audit"><input type="search" name="q" value={ q } placeholder="Filter by who, what or target"/></form>
+		</div>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Time</th><th>Who</th><th>What</th><th>Target</th><th>Detail</th></tr></thead>
+				<tbody>
+					for _, r := range rows {
+						<tr>
+							<td class="small">{ r.At.Format("2006-01-02 15:04:05") }</td>
+							<td>{ r.Actor }</td>
+							<td>{ r.Action }</td>
+							<td>{ r.Target }</td>
+							<td class="small">{ r.Detail }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		if older != "" {
+			<p><a href={ older }>Older entries →</a></p>
+		}
+	}
+}

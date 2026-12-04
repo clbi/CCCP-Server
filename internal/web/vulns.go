@@ -69,8 +69,21 @@ func (h *Web) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 type vulnView struct {
-	Vuln   db.Vulnerability
-	Assets []db.VulnerabilityAssetsRow
+	Vuln    db.Vulnerability
+	Assets  []db.VulnerabilityAssetsRow
+	Accepts []db.ListRiskAcceptancesRow
+}
+
+func (v vulnView) choices() []assetChoice {
+	var out []assetChoice
+	seen := map[int64]bool{}
+	for _, a := range v.Assets {
+		if !seen[a.AssetID] {
+			seen[a.AssetID] = true
+			out = append(out, assetChoice{a.AssetID, a.DisplayName})
+		}
+	}
+	return out
 }
 
 func (h *Web) vulnerability(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +99,10 @@ func (h *Web) vulnerability(w http.ResponseWriter, r *http.Request) {
 	}
 	v := vulnView{Vuln: vu}
 	if v.Assets, err = q.VulnerabilityAssets(ctx, vu.ID); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.Accepts, err = h.acceptancesFor(r, "vuln", vu.ID); err != nil {
 		h.fail(w, err)
 		return
 	}

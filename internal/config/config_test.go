@@ -28,12 +28,13 @@ func TestValidation(t *testing.T) {
 		"CCCP_OIDC_ISSUER":          "https://login.example.com",
 		"CCCP_RETENTION_DAYS":       "many",
 		"CCCP_VULN_OFFLINE":         "sometimes",
+		"CCCP_ANSIBLE_TOKEN":        "short",
 		"CCCP_VULN_UPDATE_INTERVAL": "5m",
 	}))
 	if err == nil {
 		t.Fatal("want errors")
 	}
-	for _, want := range []string{"CCCP_DATABASE_URL", "CCCP_ENROLLMENT_TOKEN", "CCCP_OIDC_CLIENT_ID", "CCCP_OIDC_ADMIN_VALUES", "CCCP_RETENTION_DAYS", "CCCP_VULN_OFFLINE", "CCCP_VULN_UPDATE_INTERVAL"} {
+	for _, want := range []string{"CCCP_DATABASE_URL", "CCCP_ENROLLMENT_TOKEN", "CCCP_OIDC_CLIENT_ID", "CCCP_OIDC_ADMIN_VALUES", "CCCP_RETENTION_DAYS", "CCCP_VULN_OFFLINE", "CCCP_VULN_UPDATE_INTERVAL", "CCCP_ANSIBLE_TOKEN"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should mention %s: %v", want, err)
 		}

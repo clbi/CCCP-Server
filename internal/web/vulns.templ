@@ -152,6 +152,7 @@ templ vulnPage(user *auth.User, v vulnView) {
 				</tbody>
 			</table>
 		</div>
+		@riskSection(user, "vuln", v.Vuln.ID, "/vulnerabilities/"+v.Vuln.ID, v.choices(), v.Accepts)
 	}
 }
 

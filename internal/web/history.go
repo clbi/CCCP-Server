@@ -28,6 +28,7 @@ type dashboardView struct {
 	WorstCtrls  []db.ControlsNowRow
 	CompareDays int
 	Vulns       db.FleetVulnCountsRow
+	Buckets     map[string]int32
 }
 
 func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +40,15 @@ func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
 	if v.Now, err = q.FleetNow(ctx); err != nil {
 		h.fail(w, err)
 		return
+	}
+	counts, err := q.BucketCounts(ctx)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	v.Buckets = map[string]int32{}
+	for _, c := range counts {
+		v.Buckets[c.Bucket] = c.Assets
 	}
 	if v.Vulns, err = q.FleetVulnCounts(ctx); err != nil {
 		h.fail(w, err)
@@ -93,6 +103,8 @@ type checkView struct {
 	Trend   []db.CheckTrendRow
 	Assets  []db.CheckAssetsRow
 	Changes []db.CheckChangesRow
+	Accepts []db.ListRiskAcceptancesRow
+	Failing []assetChoice
 }
 
 func (h *Web) check(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +133,18 @@ func (h *Web) check(w http.ResponseWriter, r *http.Request) {
 	if v.Changes, err = q.CheckChanges(ctx, db.CheckChangesParams{CheckID: c.ID, Lim: 50}); err != nil {
 		h.fail(w, err)
 		return
+	}
+	if v.Accepts, err = h.acceptancesFor(r, "check", c.ID); err != nil {
+		h.fail(w, err)
+		return
+	}
+	failing, err := q.CheckAssets(ctx, db.CheckAssetsParams{CheckID: c.ID, Status: "Fail"})
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	for _, a := range failing {
+		v.Failing = append(v.Failing, assetChoice{a.AssetID, a.DisplayName})
 	}
 	h.render(w, r, checkPage(auth.UserFrom(ctx), v))
 }

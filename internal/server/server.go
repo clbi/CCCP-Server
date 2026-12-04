@@ -58,7 +58,7 @@ func New(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.L
 	})
 	(&api.API{Pool: pool, Store: s.Store, EnrollmentToken: cfg.EnrollmentToken, MaxUploadBytes: cfg.MaxUploadBytes, Log: log}).Register(mux)
 	a.Register(mux)
-	(&web.Web{Pool: pool, Auth: a, Log: log}).Register(mux)
+	(&web.Web{Pool: pool, Auth: a, Log: log, AnsibleToken: cfg.AnsibleToken}).Register(mux)
 
 	// Browser form posts from other sites are refused (Sec-Fetch-Site / Origin checks). Machine clients send
 	// neither header and are not affected.
@@ -76,6 +76,9 @@ func (s *Server) StartJobs(ctx context.Context) {
 	}, {
 		Name: "history", LockID: 7303, Interval: 15 * time.Minute,
 		Run: (&jobs.History{Pool: s.Pool, Log: s.Log, Retention: s.Cfg.AggregateRetention}).Run,
+	}, {
+		Name: "priority", LockID: 7306, Interval: s.Cfg.VulnMatchInterval,
+		Run: (&jobs.Priority{Pool: s.Pool, Log: s.Log}).Run,
 	}, {
 		Name: "vuln-match", LockID: 7305, Interval: s.Cfg.VulnMatchInterval,
 		Run: (&jobs.VulnMatch{Pool: s.Pool, Log: s.Log, Grype: s.Grype, Reload: s.Grype.ReloadIfChanged}).Run,

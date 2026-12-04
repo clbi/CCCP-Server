@@ -96,3 +96,11 @@ h2 a.small { font-weight: normal; margin-left: 8px; }
 .pad { padding: 12px; margin: 0; }
 .feeds { margin-top: 16px; }
 .feeds p { margin: 4px 0; }
+select, textarea { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); }
+.bucket { font-size: .75rem; font-weight: 700; border-radius: 4px; padding: 1px 6px; white-space: nowrap; border: 1px solid var(--line); color: var(--muted); }
+.bucket-patch-now { background: var(--crit); border-color: var(--crit); color: var(--card); }
+.bucket-high { border-color: var(--high); color: var(--high); }
+.bucket-medium { color: var(--text); }
+.tile-patch-now .value { color: var(--crit); }
+.tile-high .value { color: var(--high); }
+tr.muted td { color: var(--muted); }
