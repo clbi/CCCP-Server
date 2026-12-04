@@ -31,6 +31,422 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 	return err
 }
 
+const assetChanges = `-- name: AssetChanges :many
+SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, coalesce(c.title, '')::text AS title, coalesce(r.severity, '')::text AS severity
+FROM result_changes ch
+LEFT JOIN checks c ON c.id = ch.check_id
+LEFT JOIN asset_results r ON r.asset_id = ch.asset_id AND r.check_id = ch.check_id
+WHERE ch.asset_id = $1 AND ch.old_status <> ''
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT $2
+`
+
+type AssetChangesParams struct {
+	AssetID int64
+	Lim     int32
+}
+
+type AssetChangesRow struct {
+	At        time.Time
+	OldStatus string
+	NewStatus string
+	CheckID   string
+	Title     string
+	Severity  string
+}
+
+func (q *Queries) AssetChanges(ctx context.Context, arg AssetChangesParams) ([]AssetChangesRow, error) {
+	rows, err := q.db.Query(ctx, assetChanges, arg.AssetID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetChangesRow
+	for rows.Next() {
+		var i AssetChangesRow
+		if err := rows.Scan(
+			&i.At,
+			&i.OldStatus,
+			&i.NewStatus,
+			&i.CheckID,
+			&i.Title,
+			&i.Severity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const assetTrend = `-- name: AssetTrend :many
+SELECT day, weighted_score, score, pass, fail, fail_critical, fail_high, fail_medium, fail_low
+FROM asset_daily WHERE asset_id = $1 AND day >= $2::date ORDER BY day
+`
+
+type AssetTrendParams struct {
+	AssetID int64
+	Since   time.Time
+}
+
+type AssetTrendRow struct {
+	Day           time.Time
+	WeightedScore *float64
+	Score         *float64
+	Pass          int32
+	Fail          int32
+	FailCritical  int32
+	FailHigh      int32
+	FailMedium    int32
+	FailLow       int32
+}
+
+func (q *Queries) AssetTrend(ctx context.Context, arg AssetTrendParams) ([]AssetTrendRow, error) {
+	rows, err := q.db.Query(ctx, assetTrend, arg.AssetID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetTrendRow
+	for rows.Next() {
+		var i AssetTrendRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.WeightedScore,
+			&i.Score,
+			&i.Pass,
+			&i.Fail,
+			&i.FailCritical,
+			&i.FailHigh,
+			&i.FailMedium,
+			&i.FailLow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const changeCounts = `-- name: ChangeCounts :one
+SELECT (count(*) FILTER (WHERE new_status = 'Fail' AND old_status <> 'Fail'))::int AS new_failures,
+       (count(*) FILTER (WHERE old_status = 'Fail' AND new_status = 'Pass'))::int AS fixed
+FROM result_changes
+WHERE old_status <> '' AND at >= $1::timestamptz
+`
+
+type ChangeCountsRow struct {
+	NewFailures int32
+	Fixed       int32
+}
+
+// Status changes since a time, not counting the first scan of an asset.
+func (q *Queries) ChangeCounts(ctx context.Context, since time.Time) (ChangeCountsRow, error) {
+	row := q.db.QueryRow(ctx, changeCounts, since)
+	var i ChangeCountsRow
+	err := row.Scan(&i.NewFailures, &i.Fixed)
+	return i, err
+}
+
+const checkAssets = `-- name: CheckAssets :many
+SELECT r.asset_id, a.display_name, a.fqdn, a.os, r.status, r.severity, r.message, r.since
+FROM asset_results r
+JOIN assets a ON a.id = r.asset_id
+WHERE r.check_id = $1 AND ($2::text = '' OR r.status = $2::text)
+ORDER BY r.since DESC, a.display_name
+`
+
+type CheckAssetsParams struct {
+	CheckID string
+	Status  string
+}
+
+type CheckAssetsRow struct {
+	AssetID     int64
+	DisplayName string
+	Fqdn        string
+	Os          string
+	Status      string
+	Severity    string
+	Message     string
+	Since       time.Time
+}
+
+func (q *Queries) CheckAssets(ctx context.Context, arg CheckAssetsParams) ([]CheckAssetsRow, error) {
+	rows, err := q.db.Query(ctx, checkAssets, arg.CheckID, arg.Status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckAssetsRow
+	for rows.Next() {
+		var i CheckAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.DisplayName,
+			&i.Fqdn,
+			&i.Os,
+			&i.Status,
+			&i.Severity,
+			&i.Message,
+			&i.Since,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const checkChanges = `-- name: CheckChanges :many
+SELECT ch.at, ch.old_status, ch.new_status, ch.asset_id, a.display_name
+FROM result_changes ch
+JOIN assets a ON a.id = ch.asset_id
+WHERE ch.check_id = $1 AND ch.old_status <> ''
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT $2
+`
+
+type CheckChangesParams struct {
+	CheckID string
+	Lim     int32
+}
+
+type CheckChangesRow struct {
+	At          time.Time
+	OldStatus   string
+	NewStatus   string
+	AssetID     int64
+	DisplayName string
+}
+
+func (q *Queries) CheckChanges(ctx context.Context, arg CheckChangesParams) ([]CheckChangesRow, error) {
+	rows, err := q.db.Query(ctx, checkChanges, arg.CheckID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckChangesRow
+	for rows.Next() {
+		var i CheckChangesRow
+		if err := rows.Scan(
+			&i.At,
+			&i.OldStatus,
+			&i.NewStatus,
+			&i.AssetID,
+			&i.DisplayName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const checkTrend = `-- name: CheckTrend :many
+SELECT day, pass, fail, error FROM check_daily WHERE check_id = $1 AND day >= $2::date ORDER BY day
+`
+
+type CheckTrendParams struct {
+	CheckID string
+	Since   time.Time
+}
+
+type CheckTrendRow struct {
+	Day   time.Time
+	Pass  int32
+	Fail  int32
+	Error int32
+}
+
+func (q *Queries) CheckTrend(ctx context.Context, arg CheckTrendParams) ([]CheckTrendRow, error) {
+	rows, err := q.db.Query(ctx, checkTrend, arg.CheckID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckTrendRow
+	for rows.Next() {
+		var i CheckTrendRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Pass,
+			&i.Fail,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const controlChecks = `-- name: ControlChecks :many
+SELECT c.id, c.title, c.category,
+       coalesce(min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END), 4)::int AS sev_rank,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Pass'))::int AS passing
+FROM checks c
+LEFT JOIN asset_results r ON r.check_id = c.id
+WHERE $1::text = ANY (c.iso27002)
+GROUP BY c.id
+ORDER BY failing DESC, sev_rank, c.id
+`
+
+type ControlChecksRow struct {
+	ID       string
+	Title    string
+	Category string
+	SevRank  int32
+	Failing  int32
+	Passing  int32
+}
+
+func (q *Queries) ControlChecks(ctx context.Context, controlID string) ([]ControlChecksRow, error) {
+	rows, err := q.db.Query(ctx, controlChecks, controlID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ControlChecksRow
+	for rows.Next() {
+		var i ControlChecksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Category,
+			&i.SevRank,
+			&i.Failing,
+			&i.Passing,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const controlTrend = `-- name: ControlTrend :many
+SELECT day, assets_compliant, assets_failing, failed_checks FROM control_daily
+WHERE control_id = $1 AND day >= $2::date ORDER BY day
+`
+
+type ControlTrendParams struct {
+	ControlID string
+	Since     time.Time
+}
+
+type ControlTrendRow struct {
+	Day             time.Time
+	AssetsCompliant int32
+	AssetsFailing   int32
+	FailedChecks    int32
+}
+
+func (q *Queries) ControlTrend(ctx context.Context, arg ControlTrendParams) ([]ControlTrendRow, error) {
+	rows, err := q.db.Query(ctx, controlTrend, arg.ControlID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ControlTrendRow
+	for rows.Next() {
+		var i ControlTrendRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.AssetsCompliant,
+			&i.AssetsFailing,
+			&i.FailedChecks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const controlsNow = `-- name: ControlsNow :many
+WITH ac AS (
+    SELECT r.asset_id, ctl AS control_id,
+           bool_or(r.status = 'Fail') AS failing, bool_or(r.status = 'Pass') AS passing,
+           count(*) FILTER (WHERE r.status = 'Fail') AS failed
+    FROM asset_results r
+    JOIN checks c ON c.id = r.check_id
+    CROSS JOIN LATERAL unnest(c.iso27002) AS ctl
+    GROUP BY r.asset_id, ctl
+), now_ AS (
+    SELECT control_id, (count(*) FILTER (WHERE passing AND NOT failing))::int AS compliant,
+           (count(*) FILTER (WHERE failing))::int AS failing, coalesce(sum(failed), 0)::int AS failed_checks
+    FROM ac GROUP BY control_id
+)
+SELECT n.control_id::text AS control_id, coalesce(k.theme, '')::text AS theme, coalesce(k.title, '')::text AS title,
+       n.compliant, n.failing, n.failed_checks,
+       coalesce((SELECT d.assets_failing FROM control_daily d WHERE d.control_id = n.control_id AND d.day = (SELECT max(day) FROM control_daily WHERE day <= $1::date)), -1)::int AS failing_before -- -1: unknown
+FROM now_ n
+LEFT JOIN controls k ON k.id = n.control_id
+ORDER BY n.control_id
+`
+
+type ControlsNowRow struct {
+	ControlID     string
+	Theme         string
+	Title         string
+	Compliant     int32
+	Failing       int32
+	FailedChecks  int32
+	FailingBefore int32
+}
+
+// Every ISO control assessed by at least one check, with how many assets comply now and on an earlier day.
+func (q *Queries) ControlsNow(ctx context.Context, compareDay time.Time) ([]ControlsNowRow, error) {
+	rows, err := q.db.Query(ctx, controlsNow, compareDay)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ControlsNowRow
+	for rows.Next() {
+		var i ControlsNowRow
+		if err := rows.Scan(
+			&i.ControlID,
+			&i.Theme,
+			&i.Title,
+			&i.Compliant,
+			&i.Failing,
+			&i.FailedChecks,
+			&i.FailingBefore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createAsset = `-- name: CreateAsset :one
 INSERT INTO assets (kind, machine_id, fqdn, display_name)
 VALUES ($1, $2, $3, $4)
@@ -240,6 +656,24 @@ func (q *Queries) DeleteAssetResults(ctx context.Context, assetID int64) error {
 	return err
 }
 
+const deleteCheckDaily = `-- name: DeleteCheckDaily :exec
+DELETE FROM check_daily WHERE day = $1::date
+`
+
+func (q *Queries) DeleteCheckDaily(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, deleteCheckDaily, day)
+	return err
+}
+
+const deleteControlDaily = `-- name: DeleteControlDaily :exec
+DELETE FROM control_daily WHERE day = $1::date
+`
+
+func (q *Queries) DeleteControlDaily(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, deleteControlDaily, day)
+	return err
+}
+
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
 DELETE FROM sessions WHERE expires_at <= now()
 `
@@ -247,6 +681,21 @@ DELETE FROM sessions WHERE expires_at <= now()
 func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, deleteExpiredSessions)
 	return err
+}
+
+const deleteOldAggregates = `-- name: DeleteOldAggregates :one
+WITH a AS (DELETE FROM asset_daily WHERE asset_daily.day < $1::date RETURNING 1),
+     f AS (DELETE FROM fleet_daily WHERE fleet_daily.day < $1::date RETURNING 1),
+     c AS (DELETE FROM check_daily WHERE check_daily.day < $1::date RETURNING 1),
+     k AS (DELETE FROM control_daily WHERE control_daily.day < $1::date RETURNING 1)
+SELECT ((SELECT count(*) FROM a) + (SELECT count(*) FROM f) + (SELECT count(*) FROM c) + (SELECT count(*) FROM k))::bigint AS removed
+`
+
+func (q *Queries) DeleteOldAggregates(ctx context.Context, before time.Time) (int64, error) {
+	row := q.db.QueryRow(ctx, deleteOldAggregates, before)
+	var removed int64
+	err := row.Scan(&removed)
+	return removed, err
 }
 
 const deleteSBOMComponents = `-- name: DeleteSBOMComponents :exec
@@ -265,6 +714,84 @@ DELETE FROM sessions WHERE token_hash = $1
 func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	_, err := q.db.Exec(ctx, deleteSession, tokenHash)
 	return err
+}
+
+const fleetNow = `-- name: FleetNow :one
+SELECT count(*)::int AS assets,
+       (count(*) FILTER (WHERE a.last_scan_at >= now() - interval '7 days'))::int AS scanned_7d,
+       coalesce(avg(s.weighted_score), -1)::float8 AS avg_weighted_score, -- -1: no scores yet
+       (count(*) FILTER (WHERE s.fail_critical > 0))::int AS assets_with_critical,
+       (count(*) FILTER (WHERE s.fail_high > 0))::int AS assets_with_high,
+       coalesce(sum(s.fail_critical), 0)::int AS fail_critical,
+       coalesce(sum(s.fail_high), 0)::int AS fail_high,
+       coalesce(sum(s.fail_medium), 0)::int AS fail_medium,
+       coalesce(sum(s.fail_low), 0)::int AS fail_low
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id
+`
+
+type FleetNowRow struct {
+	Assets             int32
+	Scanned7d          int32
+	AvgWeightedScore   float64
+	AssetsWithCritical int32
+	AssetsWithHigh     int32
+	FailCritical       int32
+	FailHigh           int32
+	FailMedium         int32
+	FailLow            int32
+}
+
+func (q *Queries) FleetNow(ctx context.Context) (FleetNowRow, error) {
+	row := q.db.QueryRow(ctx, fleetNow)
+	var i FleetNowRow
+	err := row.Scan(
+		&i.Assets,
+		&i.Scanned7d,
+		&i.AvgWeightedScore,
+		&i.AssetsWithCritical,
+		&i.AssetsWithHigh,
+		&i.FailCritical,
+		&i.FailHigh,
+		&i.FailMedium,
+		&i.FailLow,
+	)
+	return i, err
+}
+
+const fleetTrend = `-- name: FleetTrend :many
+SELECT day, assets, scanned_7d, avg_weighted_score, assets_with_critical, assets_with_high, fail_critical, fail_high, fail_medium, fail_low FROM fleet_daily WHERE day >= $1::date ORDER BY day
+`
+
+func (q *Queries) FleetTrend(ctx context.Context, since time.Time) ([]FleetDaily, error) {
+	rows, err := q.db.Query(ctx, fleetTrend, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FleetDaily
+	for rows.Next() {
+		var i FleetDaily
+		if err := rows.Scan(
+			&i.Day,
+			&i.Assets,
+			&i.Scanned7d,
+			&i.AvgWeightedScore,
+			&i.AssetsWithCritical,
+			&i.AssetsWithHigh,
+			&i.FailCritical,
+			&i.FailHigh,
+			&i.FailMedium,
+			&i.FailLow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getAsset = `-- name: GetAsset :one
@@ -407,6 +934,48 @@ func (q *Queries) GetAssetResultStatuses(ctx context.Context, assetID int64) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const getCheck = `-- name: GetCheck :one
+SELECT id, title, category, app, level, description, rationale, remediation, iso27002, cis, nist, source, updated_at FROM checks WHERE id = $1
+`
+
+func (q *Queries) GetCheck(ctx context.Context, id string) (Check, error) {
+	row := q.db.QueryRow(ctx, getCheck, id)
+	var i Check
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.Category,
+		&i.App,
+		&i.Level,
+		&i.Description,
+		&i.Rationale,
+		&i.Remediation,
+		&i.Iso27002,
+		&i.Cis,
+		&i.Nist,
+		&i.Source,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getControl = `-- name: GetControl :one
+SELECT id, theme, title, assessment, updated_at FROM controls WHERE id = $1
+`
+
+func (q *Queries) GetControl(ctx context.Context, id string) (Control, error) {
+	row := q.db.QueryRow(ctx, getControl, id)
+	var i Control
+	err := row.Scan(
+		&i.ID,
+		&i.Theme,
+		&i.Title,
+		&i.Assessment,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getHostKey = `-- name: GetHostKey :one
@@ -553,6 +1122,37 @@ type InsertAssetResultsParams struct {
 	Actual   string
 	Expected string
 	Since    time.Time
+}
+
+const insertCheckDaily = `-- name: InsertCheckDaily :exec
+INSERT INTO check_daily (day, check_id, pass, fail, error)
+SELECT $1::date, check_id, count(*) FILTER (WHERE status = 'Pass'), count(*) FILTER (WHERE status = 'Fail'), count(*) FILTER (WHERE status = 'Error')
+FROM asset_results
+GROUP BY check_id
+`
+
+func (q *Queries) InsertCheckDaily(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, insertCheckDaily, day)
+	return err
+}
+
+const insertControlDaily = `-- name: InsertControlDaily :exec
+INSERT INTO control_daily (day, control_id, assets_compliant, assets_failing, failed_checks)
+SELECT $1::date, ac.control_id,
+       count(*) FILTER (WHERE ac.passing AND NOT ac.failing), count(*) FILTER (WHERE ac.failing), coalesce(sum(ac.failed), 0)
+FROM (SELECT r.asset_id, ctl AS control_id,
+             bool_or(r.status = 'Fail') AS failing, bool_or(r.status = 'Pass') AS passing,
+             count(*) FILTER (WHERE r.status = 'Fail') AS failed
+      FROM asset_results r
+      JOIN checks c ON c.id = r.check_id
+      CROSS JOIN LATERAL unnest(c.iso27002) AS ctl
+      GROUP BY r.asset_id, ctl) AS ac
+GROUP BY ac.control_id
+`
+
+func (q *Queries) InsertControlDaily(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, insertControlDaily, day)
+	return err
 }
 
 type InsertResultChangesParams struct {
@@ -787,6 +1387,62 @@ func (q *Queries) ListAudit(ctx context.Context, limit int32) ([]AuditLog, error
 	return items, nil
 }
 
+const listChecksOverview = `-- name: ListChecksOverview :many
+SELECT c.id, c.title, c.category, c.app, c.iso27002,
+       coalesce(min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END), 4)::int AS sev_rank,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Pass'))::int AS passing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Error'))::int AS errors
+FROM checks c
+LEFT JOIN asset_results r ON r.check_id = c.id
+WHERE ($1::text = '' OR c.id ILIKE '%' || $1::text || '%' OR c.title ILIKE '%' || $1::text || '%' OR c.category ILIKE '%' || $1::text || '%')
+GROUP BY c.id
+HAVING count(r.asset_id) > 0 OR $1::text <> ''
+ORDER BY failing DESC, sev_rank, c.id
+`
+
+type ListChecksOverviewRow struct {
+	ID       string
+	Title    string
+	Category string
+	App      string
+	Iso27002 []string
+	SevRank  int32
+	Failing  int32
+	Passing  int32
+	Errors   int32
+}
+
+func (q *Queries) ListChecksOverview(ctx context.Context, q_ string) ([]ListChecksOverviewRow, error) {
+	rows, err := q.db.Query(ctx, listChecksOverview, q_)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChecksOverviewRow
+	for rows.Next() {
+		var i ListChecksOverviewRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Category,
+			&i.App,
+			&i.Iso27002,
+			&i.SevRank,
+			&i.Failing,
+			&i.Passing,
+			&i.Errors,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostKeys = `-- name: ListHostKeys :many
 SELECT id, asset_id, key_hash, created_at, last_used_at, revoked_at FROM host_keys WHERE asset_id = $1 ORDER BY created_at DESC
 `
@@ -940,6 +1596,87 @@ func (q *Queries) MarkImportedFile(ctx context.Context, arg MarkImportedFilePara
 	return err
 }
 
+const recentChanges = `-- name: RecentChanges :many
+
+SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, ch.asset_id, a.display_name, coalesce(c.title, '')::text AS title
+FROM result_changes ch
+JOIN assets a ON a.id = ch.asset_id
+LEFT JOIN checks c ON c.id = ch.check_id
+WHERE ch.old_status <> '' AND ch.at >= $1::timestamptz
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT $2
+`
+
+type RecentChangesParams struct {
+	Since time.Time
+	Lim   int32
+}
+
+type RecentChangesRow struct {
+	At          time.Time
+	OldStatus   string
+	NewStatus   string
+	CheckID     string
+	AssetID     int64
+	DisplayName string
+	Title       string
+}
+
+// the web layer sorts naturally (5.9 before 5.10)
+func (q *Queries) RecentChanges(ctx context.Context, arg RecentChangesParams) ([]RecentChangesRow, error) {
+	rows, err := q.db.Query(ctx, recentChanges, arg.Since, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RecentChangesRow
+	for rows.Next() {
+		var i RecentChangesRow
+		if err := rows.Scan(
+			&i.At,
+			&i.OldStatus,
+			&i.NewStatus,
+			&i.CheckID,
+			&i.AssetID,
+			&i.DisplayName,
+			&i.Title,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const refreshAssetDaily = `-- name: RefreshAssetDaily :execrows
+
+INSERT INTO asset_daily (asset_id, day, scan_started, score, weighted_score, pass, fail, fail_critical, fail_high, fail_medium, fail_low)
+SELECT DISTINCT ON (s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date)
+       s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date, s.started_at, s.score, s.weighted_score,
+       s.pass, s.fail, s.fail_critical, s.fail_high, s.fail_medium, s.fail_low
+FROM scans s
+WHERE s.received_at >= $1::timestamptz
+ORDER BY s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date, s.started_at DESC
+ON CONFLICT (asset_id, day) DO UPDATE SET
+    scan_started = excluded.scan_started, score = excluded.score, weighted_score = excluded.weighted_score,
+    pass = excluded.pass, fail = excluded.fail, fail_critical = excluded.fail_critical, fail_high = excluded.fail_high,
+    fail_medium = excluded.fail_medium, fail_low = excluded.fail_low
+WHERE excluded.scan_started >= asset_daily.scan_started
+`
+
+// History and trends (milestone 3). Days are UTC dates.
+// The last scan of each asset per day, for scans received since $1 (a late, older import never replaces a newer scan).
+func (q *Queries) RefreshAssetDaily(ctx context.Context, since time.Time) (int64, error) {
+	result, err := q.db.Exec(ctx, refreshAssetDaily, since)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeHostKeys = `-- name: RevokeHostKeys :execrows
 UPDATE host_keys SET revoked_at = now() WHERE asset_id = $1 AND revoked_at IS NULL
 `
@@ -1008,6 +1745,64 @@ type SetAssetMachineIDParams struct {
 func (q *Queries) SetAssetMachineID(ctx context.Context, arg SetAssetMachineIDParams) error {
 	_, err := q.db.Exec(ctx, setAssetMachineID, arg.ID, arg.MachineID)
 	return err
+}
+
+const topFailingChecks = `-- name: TopFailingChecks :many
+SELECT r.check_id, c.title, c.category,
+       min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END)::int AS sev_rank,
+       (count(*) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       count(*)::int AS assessed,
+       coalesce((SELECT d.fail FROM check_daily d WHERE d.check_id = r.check_id AND d.day = (SELECT max(day) FROM check_daily WHERE day <= $1::date)), -1)::int AS failing_before -- -1: unknown
+FROM asset_results r
+JOIN checks c ON c.id = r.check_id
+GROUP BY r.check_id, c.title, c.category
+HAVING count(*) FILTER (WHERE r.status = 'Fail') > 0
+ORDER BY sev_rank, failing DESC, r.check_id
+LIMIT $2
+`
+
+type TopFailingChecksParams struct {
+	CompareDay time.Time
+	Lim        int32
+}
+
+type TopFailingChecksRow struct {
+	CheckID       string
+	Title         string
+	Category      string
+	SevRank       int32
+	Failing       int32
+	Assessed      int32
+	FailingBefore int32
+}
+
+// The checks that fail on most assets now, worst severity first, with the number failing on an earlier day.
+func (q *Queries) TopFailingChecks(ctx context.Context, arg TopFailingChecksParams) ([]TopFailingChecksRow, error) {
+	rows, err := q.db.Query(ctx, topFailingChecks, arg.CompareDay, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopFailingChecksRow
+	for rows.Next() {
+		var i TopFailingChecksRow
+		if err := rows.Scan(
+			&i.CheckID,
+			&i.Title,
+			&i.Category,
+			&i.SevRank,
+			&i.Failing,
+			&i.Assessed,
+			&i.FailingBefore,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const touchHostKey = `-- name: TouchHostKey :exec
@@ -1110,5 +1905,50 @@ func (q *Queries) UpsertChecks(ctx context.Context, arg UpsertChecksParams) erro
 		arg.Ciss,
 		arg.Nists,
 	)
+	return err
+}
+
+const upsertControls = `-- name: UpsertControls :exec
+INSERT INTO controls (id, theme, title, assessment, updated_at)
+SELECT t.id, t.theme, t.title, t.assessment, now()
+FROM (SELECT unnest($1::text[]) AS id,
+             unnest($2::text[]) AS theme,
+             unnest($3::text[]) AS title,
+             unnest($4::text[]) AS assessment) AS t
+ON CONFLICT (id) DO UPDATE SET theme = excluded.theme, title = excluded.title, assessment = excluded.assessment, updated_at = now()
+`
+
+type UpsertControlsParams struct {
+	Ids         []string
+	Themes      []string
+	Titles      []string
+	Assessments []string
+}
+
+func (q *Queries) UpsertControls(ctx context.Context, arg UpsertControlsParams) error {
+	_, err := q.db.Exec(ctx, upsertControls,
+		arg.Ids,
+		arg.Themes,
+		arg.Titles,
+		arg.Assessments,
+	)
+	return err
+}
+
+const upsertFleetDaily = `-- name: UpsertFleetDaily :exec
+INSERT INTO fleet_daily (day, assets, scanned_7d, avg_weighted_score, assets_with_critical, assets_with_high, fail_critical, fail_high, fail_medium, fail_low)
+SELECT $1::date, count(*), count(*) FILTER (WHERE a.last_scan_at >= now() - interval '7 days'), avg(s.weighted_score),
+       count(*) FILTER (WHERE s.fail_critical > 0), count(*) FILTER (WHERE s.fail_high > 0),
+       coalesce(sum(s.fail_critical), 0), coalesce(sum(s.fail_high), 0), coalesce(sum(s.fail_medium), 0), coalesce(sum(s.fail_low), 0)
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id
+ON CONFLICT (day) DO UPDATE SET
+    assets = excluded.assets, scanned_7d = excluded.scanned_7d, avg_weighted_score = excluded.avg_weighted_score,
+    assets_with_critical = excluded.assets_with_critical, assets_with_high = excluded.assets_with_high,
+    fail_critical = excluded.fail_critical, fail_high = excluded.fail_high, fail_medium = excluded.fail_medium, fail_low = excluded.fail_low
+`
+
+func (q *Queries) UpsertFleetDaily(ctx context.Context, day time.Time) error {
+	_, err := q.db.Exec(ctx, upsertFleetDaily, day)
 	return err
 }

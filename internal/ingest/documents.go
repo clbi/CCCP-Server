@@ -168,6 +168,12 @@ type Scan struct {
 			} `json:"ByStatus"`
 		} `json:"Controls"`
 	} `json:"Summary"`
+	Controls []struct {
+		ID         Text `json:"Id"`
+		Theme      Text `json:"Theme"`
+		Title      Text `json:"Title"`
+		Assessment Text `json:"Assessment"`
+	} `json:"Controls"`
 	Results []Result `json:"Results"`
 }
 

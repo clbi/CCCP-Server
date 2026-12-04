@@ -24,7 +24,10 @@ templ layout(title string, user *auth.User) {
 				<a class="brand" href="/">CCCP Server</a>
 				if user != nil {
 					<nav>
+						<a href="/">Dashboard</a>
 						<a href="/assets">Assets</a>
+						<a href="/checks">Checks</a>
+						<a href="/controls">Controls</a>
 						if user.IsAdmin() {
 							<a href="/audit">Audit log</a>
 						}
@@ -150,6 +153,9 @@ type assetView struct {
 	Comps   []db.ListSBOMComponentsRow
 	Scans   []db.ListScansForAssetRow
 	Keys    []db.HostKey
+	Range   int
+	Trend   []db.AssetTrendRow
+	Changes []db.AssetChangesRow
 }
 
 templ assetPage(user *auth.User, v assetView) {
@@ -180,12 +186,14 @@ templ assetPage(user *auth.User, v assetView) {
 				@tile("Low", fmt.Sprint(v.Scan.FailLow), "")
 				@tile("Passed", fmt.Sprintf("%d / %d", v.Scan.Pass, v.Scan.Pass+v.Scan.Fail), "")
 			</section>
+			@assetTrend(v)
 			<p class="muted small">Profile { v.Scan.Profile } · WinCompliance { v.Scan.ToolVersion } · { v.Scan.Source } · { v.Scan.StartedAt.Format("2006-01-02 15:04 MST") }</p>
 		}
 		<nav class="tabs">
 			@tab(v, "results", "Checks")
 			@tab(v, "apps", "Applications")
 			@tab(v, "sbom", "Software (SBOM)")
+			@tab(v, "changes", "Changes")
 			@tab(v, "history", "Scan history")
 			if user.IsAdmin() {
 				@tab(v, "keys", "Upload keys")
@@ -196,6 +204,8 @@ templ assetPage(user *auth.User, v assetView) {
 				@appsTab(v.Apps)
 			case "sbom":
 				@sbomTab(v.SBOM, v.Comps)
+			case "changes":
+				@changesTab(v.Changes)
 			case "history":
 				@historyTab(v.Scans)
 			case "keys":
@@ -256,7 +266,7 @@ templ resultsTab(assetID int64, status string, rows []db.ListAssetResultsRow) {
 							<td><span class={ "sev", "sev-" + r.Severity }>{ r.Severity }</span></td>
 							<td>
 								<details>
-									<summary><strong>{ r.Title }</strong> <span class="muted small">{ r.CheckID }</span></summary>
+									<summary><strong>{ r.Title }</strong> <a class="muted small" href={ templ.SafeURL("/checks/" + url.PathEscape(r.CheckID)) }>{ r.CheckID }</a></summary>
 									if r.Message != "" {
 										<p>{ r.Message }</p>
 									}

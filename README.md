@@ -2,7 +2,7 @@
 
 Central server for [ComplianceCheckerCrossPlatform (CCCP / WinCompliance)](https://github.com/clbi/ComplianceCheckerCrossPlatform-CCCP):
 collects scan reports and SBOMs from computers and Microsoft 365/Entra/Azure tenants, keeps their history and
-shows it in a web interface. Coming milestones match installed software against known vulnerabilities, tell you
+shows it in a web interface with dashboards and trends. Coming milestones match installed software against known vulnerabilities, tell you
 which machines to patch first and hand those lists to Ansible. See [docs/PLAN.md](docs/PLAN.md).
 
 One slim Go binary in a distroless container; the only dependency is PostgreSQL (your own, or Supabase).
@@ -29,20 +29,35 @@ Open http://localhost:8080 and sign in. All settings are `CCCP_*` environment va
 
 ## Send results to it
 
-**Upload** (client support comes in milestone 2; until then with curl):
+**Upload**: the client sends its reports and SBOMs itself (see the client's
+[docs/CCCP-SERVER.md](https://github.com/clbi/ComplianceCheckerCrossPlatform-CCCP/blob/main/docs/CCCP-SERVER.md)):
 
 ```sh
-# once per machine: exchange the shared enrollment token for the machine's own key
-curl -s -X POST https://cccp.example.com/api/v1/enroll -H "Authorization: Bearer $ENROLLMENT_TOKEN" \
-  -d '{"machineId":"<smbios-uuid>","computerName":"srv01","domain":"corp.example.com"}'
-# every scan: the JSON report and/or the CycloneDX/SPDX SBOM
-curl -s -X POST https://cccp.example.com/api/v1/reports -H "Authorization: Bearer $MACHINE_KEY" \
-  --data-binary @reports/srv01.json
+pwsh -File .\wincompliance.ps1 scan --server https://cccp.example.com --enrollment-token $token --sbom
+sudo sh unix/wincompliance.sh scan --server https://cccp.example.com --enrollment-token "$TOKEN" --sbom
 ```
+
+The token is only needed the first time; each machine then uses its own key, which an administrator can revoke
+on the machine's page. The API is described in [docs/PLAN.md](docs/PLAN.md#api-v1).
 
 **File share import**: point `CCCP_IMPORT_DIR` at the folder scheduled self-scans already deliver to
 (`\\srv\WinCompliance$\results`, mounted on the Docker host). New and changed `*.json` reports and SBOMs are
 imported every `CCCP_IMPORT_INTERVAL`; the folder is never written to.
+
+## What you see
+
+- **Dashboard**: machines, how many reported in the last week, average score, machines with critical and
+  high failures, new failures and fixes in the last 7 days, trend charts (30 days to 3 years), the most failed
+  checks and the ISO 27002 controls with most failing machines, each compared with 30 days ago.
+- **Assets**: every machine and tenant with its checks, applications, SBOM, score trend, status changes and scan
+  history.
+- **Checks**: every check with how many machines pass and fail it, its trend and the machines failing it.
+- **Controls**: every ISO/IEC 27002:2022 control assessed by checks, with compliant and failing machines over time.
+
+Trends come from daily aggregates that are kept for 3 years (`CCCP_AGGREGATE_RETENTION_DAYS`), longer than
+scans and status changes (13 months, `CCCP_RETENTION_DAYS`). Per-machine trends are built from stored scans, so
+they also cover the time before an upgrade; estate, check and control trends start when the server first runs
+with them.
 
 ## Develop
 

@@ -36,9 +36,13 @@ type Web struct {
 func (h *Web) Register(mux *http.ServeMux) {
 	mux.Handle("GET /static/", http.FileServerFS(static))
 	mux.HandleFunc("GET /login", h.login)
-	mux.Handle("GET /{$}", auth.RequireUser(http.RedirectHandler("/assets", http.StatusSeeOther)))
+	mux.Handle("GET /{$}", auth.RequireUser(http.HandlerFunc(h.dashboard)))
 	mux.Handle("GET /assets", auth.RequireUser(http.HandlerFunc(h.assets)))
 	mux.Handle("GET /assets/{id}", auth.RequireUser(http.HandlerFunc(h.asset)))
+	mux.Handle("GET /checks", auth.RequireUser(http.HandlerFunc(h.checks)))
+	mux.Handle("GET /checks/{id}", auth.RequireUser(http.HandlerFunc(h.check)))
+	mux.Handle("GET /controls", auth.RequireUser(http.HandlerFunc(h.controls)))
+	mux.Handle("GET /controls/{id}", auth.RequireUser(http.HandlerFunc(h.control)))
 	mux.Handle("POST /assets/{id}/revoke-keys", auth.RequireAdmin(http.HandlerFunc(h.revokeKeys)))
 	mux.Handle("GET /audit", auth.RequireAdmin(http.HandlerFunc(h.audit)))
 }
@@ -91,7 +95,11 @@ func (h *Web) asset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := auth.UserFrom(ctx)
-	v := assetView{Asset: a, Tab: r.URL.Query().Get("tab")}
+	v := assetView{Asset: a, Tab: r.URL.Query().Get("tab"), Range: parseRange(r.URL.Query().Get("range"))}
+	if v.Trend, err = q.AssetTrend(ctx, db.AssetTrendParams{AssetID: id, Since: today().AddDate(0, 0, -v.Range)}); err != nil {
+		h.fail(w, err)
+		return
+	}
 	if a.LastScanID != nil {
 		if s, err := q.GetScan(ctx, *a.LastScanID); err == nil {
 			v.Scan = &s
@@ -108,6 +116,8 @@ func (h *Web) asset(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
+	case "changes":
+		v.Changes, err = q.AssetChanges(ctx, db.AssetChangesParams{AssetID: id, Lim: 500})
 	case "history":
 		v.Scans, err = q.ListScansForAsset(ctx, db.ListScansForAssetParams{AssetID: id, Limit: 400})
 	case "keys":

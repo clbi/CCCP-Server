@@ -20,7 +20,7 @@ scans. It:
 | Tenancy | One installation per customer. No multi-tenancy. |
 | Hosting | One slim Go binary in a distroless container. On-prem with Docker + Postgres; in the cloud the same container (Fly.io, Cloud Run …) with Supabase as the Postgres. No Vercel: its upload size limit and lack of background jobs do not fit. |
 | Scale | Up to a few thousand machines, one scan per day each. |
-| Retention | Configurable. Defaults: scans and status changes 13 months (`CCCP_RETENTION_DAYS=395`), raw reports 30 days (`CCCP_RAW_RETENTION_DAYS`). The latest scan and SBOM of each asset are always kept. Daily aggregates for trend charts: 3 years (milestone 3). |
+| Retention | Configurable. Defaults: scans and status changes 13 months (`CCCP_RETENTION_DAYS=395`), raw reports 30 days (`CCCP_RAW_RETENTION_DAYS`). The latest scan and SBOM of each asset are always kept. Daily aggregates for trend charts: 3 years (`CCCP_AGGREGATE_RETENTION_DAYS=1095`). |
 | Ingestion | Both: clients upload over HTTPS, and the server imports from the existing file share (read-only). Scan reports and SBOMs (CycloneDX 1.4–1.6, SPDX 2.x, from WinCompliance or other tools such as Syft/Trivy). |
 | Client auth | A shared enrollment token; each machine then gets its own upload key that can be revoked. |
 | Machine identity | The client adds a stable id (SMBIOS UUID / `/etc/machine-id`) as `Host.MachineId`. Match on machine id first, FQDN second. A machine first seen without an id claims it when it first sends one. |
@@ -44,13 +44,17 @@ scans. It:
 - Each scan keeps its summary forever-ish (scan retention) and its raw report (~60 KB gzip) for the shorter
   raw retention, so reports can be re-read when the parser learns new fields.
 - A report older than the asset's latest scan (a late file import) goes into history only.
+- Trends use daily aggregates (UTC days): `asset_daily` (the last scan of each machine per day, rebuilt from
+  `scans`, so it covers late imports and the time before an upgrade), and `fleet_daily`, `check_daily` and
+  `control_daily`, rewritten for the current day every 15 minutes from the current state. A machine complies
+  with an ISO control when every check of the control passes on it, and fails it when at least one fails.
 
 ## Milestones
 
 1. **Foundation** – Go skeleton, Postgres, OIDC + local admin, enrollment and machine keys, upload API,
-   file share import, retention, asset list and asset page. *(this PR)*
-2. **Client** (other repository) – stable machine id, `upload` command and enrollment, SBOM upload.
-3. **History and dashboards** – trends per machine, check and ISO control; daily aggregates.
+   file share import, retention, asset list and asset page. *(done)*
+2. **Client** (other repository) – stable machine id, `upload` command and enrollment, SBOM upload. *(done)*
+3. **History and dashboards** – trends per machine, check and ISO control; daily aggregates. *(done)*
 4. **SBOM and CVE** – Grype, MSRC, KEV/EPSS, offline bundle.
 5. **Priority** – tags, criticality, exposure, buckets, risk acceptance, audit log UI, Ansible export.
 6. **Inventory mode and alerts** – AD import, never-scanned list, webhooks (Slack/Mattermost).

@@ -63,6 +63,9 @@ func (s *Server) StartJobs(ctx context.Context) {
 	list := []jobs.Job{{
 		Name: "retention", LockID: 7301, Interval: 6 * time.Hour,
 		Run: (&jobs.Retention{Pool: s.Pool, Log: s.Log, ScanRetention: s.Cfg.ScanRetention, RawRetention: s.Cfg.RawRetention}).Run,
+	}, {
+		Name: "history", LockID: 7303, Interval: 15 * time.Minute,
+		Run: (&jobs.History{Pool: s.Pool, Log: s.Log, Retention: s.Cfg.AggregateRetention}).Run,
 	}}
 	if s.Cfg.ImportDir != "" {
 		im := &fileimport.Importer{Dir: s.Cfg.ImportDir, Pool: s.Pool, Store: s.Store, Log: s.Log, MaxSize: s.Cfg.MaxUploadBytes, MinAge: 30 * time.Second}
