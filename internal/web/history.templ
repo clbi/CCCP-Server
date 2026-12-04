@@ -1,0 +1,392 @@
+package web
+
+import (
+	"fmt"
+	"net/url"
+
+	"github.com/clbi/CCCP-Server/internal/auth"
+	"github.com/clbi/CCCP-Server/internal/db"
+)
+
+templ rangeNav(base string, current int) {
+	<nav class="filters range" aria-label="Time range">
+		for _, d := range ranges {
+			<a
+				href={ templ.SafeURL(fmt.Sprintf("%srange=%d", base, d)) }
+				if d == current {
+					class="active"
+				}
+			>{ rangeLabel(d) }</a>
+		}
+	</nav>
+}
+
+templ dashboardPage(user *auth.User, v dashboardView) {
+	@layout("Dashboard", user) {
+		<div class="bar">
+			<h1>Dashboard</h1>
+			@rangeNav("/?", v.Range)
+		</div>
+		<section class="tiles">
+			@tileLink("Machines", fmt.Sprint(v.Now.Assets), "", "/assets")
+			@tile("Reported in the last 7 days", fmt.Sprintf("%d / %d", v.Now.Scanned7d, v.Now.Assets), "")
+			@tile("Average weighted score", avgScore(v.Now.AvgWeightedScore), "")
+			@tile("Machines with critical failures", fmt.Sprint(v.Now.AssetsWithCritical), sevClass("Critical", v.Now.AssetsWithCritical))
+			@tile("Machines with high failures", fmt.Sprint(v.Now.AssetsWithHigh), sevClass("High", v.Now.AssetsWithHigh))
+			@tile("New failures, 7 days", fmt.Sprint(v.Changes.NewFailures), "")
+			@tile("Fixed, 7 days", fmt.Sprint(v.Changes.Fixed), "")
+		</section>
+		<div class="grid2">
+			<section class="card">
+				<h2>Average weighted score</h2>
+				@lineChart(chartOpts{Label: "Average weighted score over time", Min: ptr(0), Max: ptr(100), Since: today().AddDate(0, 0, -v.Range), Until: today()}, fleetScoreSeries(v.Trend))
+			</section>
+			<section class="card">
+				<h2>Machines with critical and high failures</h2>
+				@lineChart(chartOpts{Label: "Machines with critical and high failures over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, fleetFailSeries(v.Trend)...)
+			</section>
+		</div>
+		<div class="grid2">
+			<section>
+				<h2>Most failed checks <a class="small" href="/checks">all checks</a></h2>
+				if len(v.TopChecks) == 0 {
+					<p class="muted">No failing checks.</p>
+				} else {
+					<div class="table-wrap">
+						<table>
+							<thead><tr><th>Severity</th><th>Check</th><th class="num">Machines failing</th><th class="num">{ fmt.Sprintf("vs %d days ago", v.CompareDays) }</th></tr></thead>
+							<tbody>
+								for _, c := range v.TopChecks {
+									<tr>
+										<td><span class={ "sev", "sev-" + sevName(c.SevRank) }>{ sevName(c.SevRank) }</span></td>
+										<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.CheckID)) }>{ c.Title }</a> <span class="muted small">{ c.CheckID }</span></td>
+										<td class="num">{ fmt.Sprintf("%d / %d", c.Failing, c.Assessed) }</td>
+										<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				}
+			</section>
+			<section>
+				<h2>ISO 27002 controls with most failing machines <a class="small" href="/controls">all controls</a></h2>
+				if len(v.WorstCtrls) == 0 {
+					<p class="muted">No control has failing checks.</p>
+				} else {
+					<div class="table-wrap">
+						<table>
+							<thead><tr><th>Control</th><th class="num">Failing</th><th class="num">Compliant</th><th class="num">{ fmt.Sprintf("vs %d days ago", v.CompareDays) }</th></tr></thead>
+							<tbody>
+								for _, c := range v.WorstCtrls {
+									<tr>
+										<td><a href={ templ.SafeURL("/controls/" + url.PathEscape(c.ControlID)) }>{ c.ControlID }</a> { c.Title }</td>
+										<td class="num">{ fmt.Sprint(c.Failing) }</td>
+										<td class="num">{ fmt.Sprint(c.Compliant) }</td>
+										<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				}
+			</section>
+		</div>
+		<section>
+			<h2>Latest changes</h2>
+			if len(v.Recent) == 0 {
+				<p class="muted">No check changed status in the last 7 days.</p>
+			} else {
+				<div class="table-wrap">
+					<table>
+						<thead><tr><th>When</th><th>Machine</th><th>Check</th><th>Change</th></tr></thead>
+						<tbody>
+							for _, c := range v.Recent {
+								<tr>
+									<td class="small">{ c.At.Format("2006-01-02 15:04") }</td>
+									<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=changes", c.AssetID)) }>{ c.DisplayName }</a></td>
+									<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.CheckID)) }>{ titleOr(c.Title, c.CheckID) }</a></td>
+									<td class={ changeClass(c.NewStatus) }>{ c.OldStatus } → { c.NewStatus }</td>
+								</tr>
+							}
+						</tbody>
+					</table>
+				</div>
+			}
+		</section>
+	}
+}
+
+templ tileLink(label, value, class, href string) {
+	<a class={ "tile", "tile-link", class } href={ templ.SafeURL(href) }><div class="value">{ value }</div><div class="label">{ label }</div></a>
+}
+
+templ checksPage(user *auth.User, q string, rows []db.ListChecksOverviewRow) {
+	@layout("Checks", user) {
+		<div class="bar">
+			<h1>Checks <span class="muted">{ fmt.Sprint(len(rows)) }</span></h1>
+			<input
+				type="search"
+				name="q"
+				value={ q }
+				placeholder="Filter by id, title or category"
+				hx-get="/checks"
+				hx-trigger="input changed delay:300ms, search"
+				hx-target="#check-rows"
+				hx-select="#check-rows"
+				hx-swap="outerHTML"
+				hx-push-url="true"
+			/>
+		</div>
+		<div id="check-rows" class="table-wrap">
+			if len(rows) == 0 {
+				<p class="muted">No checks yet. They appear when the first scan report arrives.</p>
+			} else {
+				<table>
+					<thead><tr><th>Severity</th><th>Check</th><th>Category</th><th class="num">Failing</th><th class="num">Passing</th><th class="num">Error</th><th>ISO 27002</th></tr></thead>
+					<tbody>
+						for _, c := range rows {
+							<tr>
+								<td>
+									if c.Failing > 0 {
+										<span class={ "sev", "sev-" + sevName(c.SevRank) }>{ sevName(c.SevRank) }</span>
+									}
+								</td>
+								<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.ID)) }>{ c.Title }</a> <div class="muted small">{ c.ID }</div></td>
+								<td class="small">{ c.Category }</td>
+								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
+								<td class="num">{ fmt.Sprint(c.Passing) }</td>
+								<td class="num">{ fmt.Sprint(c.Errors) }</td>
+								<td class="small">
+									for i, ctl := range c.Iso27002 {
+										if i > 0 {
+											{ ", " }
+										}
+										<a href={ templ.SafeURL("/controls/" + url.PathEscape(ctl)) }>{ ctl }</a>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			}
+		</div>
+	}
+}
+
+templ checkPage(user *auth.User, v checkView) {
+	@layout(v.Check.Title, user) {
+		<p><a href="/checks">← Checks</a></p>
+		<div class="bar">
+			<h1>{ v.Check.Title }</h1>
+			<span class="muted">{ v.Check.ID }</span>
+		</div>
+		<section class="facts">
+			@fact("Category", v.Check.Category)
+			@fact("Application", v.Check.App)
+			@fact("Level", v.Check.Level)
+			@fact("CIS Controls", join(v.Check.Cis))
+			@fact("NIST", join(v.Check.Nist))
+		</section>
+		if len(v.Check.Iso27002) > 0 {
+			<p class="small">
+				ISO 27002:
+				for i, ctl := range v.Check.Iso27002 {
+					if i > 0 {
+						{ ", " }
+					}
+					<a href={ templ.SafeURL("/controls/" + url.PathEscape(ctl)) }>{ ctl }</a>
+				}
+			</p>
+		}
+		if v.Check.Description != "" {
+			<p>{ v.Check.Description }</p>
+		}
+		if v.Check.Rationale != "" {
+			<p class="small"><strong>Why:</strong> { v.Check.Rationale }</p>
+		}
+		if v.Check.Remediation != "" {
+			<p class="small"><strong>Fix:</strong> { v.Check.Remediation }</p>
+		}
+		<section class="card">
+			<div class="bar">
+				<h2>Machines passing and failing</h2>
+				@rangeNav("/checks/"+url.PathEscape(v.Check.ID)+"?", v.Range)
+			</div>
+			@lineChart(chartOpts{Label: "Machines passing and failing this check over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, checkSeries(v.Trend)...)
+		</section>
+		<h2>Machines</h2>
+		<div class="filters">
+			for _, s := range []string{"Fail", "Error", "Pass", ""} {
+				<a
+					href={ templ.SafeURL(fmt.Sprintf("/checks/%s?status=%s", url.PathEscape(v.Check.ID), s)) }
+					if v.Status == s {
+						class="active"
+					}
+				>
+					if s == "" {
+						All
+					} else {
+						{ s }
+					}
+				</a>
+			}
+		</div>
+		if len(v.Assets) == 0 {
+			<p class="muted">No machines with this status.</p>
+		} else {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Machine</th><th>OS</th><th>Status</th><th>Since</th><th>Message</th></tr></thead>
+					<tbody>
+						for _, a := range v.Assets {
+							<tr>
+								<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", a.AssetID)) }>{ a.DisplayName }</a><div class="muted small">{ a.Fqdn }</div></td>
+								<td>{ a.Os }</td>
+								<td>{ a.Status }</td>
+								<td class="small">{ a.Since.Format("2006-01-02") }</td>
+								<td class="small">{ a.Message }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+		<h2>Status changes</h2>
+		if len(v.Changes) == 0 {
+			<p class="muted">No machine has changed status on this check yet.</p>
+		} else {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>When</th><th>Machine</th><th>Change</th></tr></thead>
+					<tbody>
+						for _, c := range v.Changes {
+							<tr>
+								<td class="small">{ c.At.Format("2006-01-02 15:04") }</td>
+								<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", c.AssetID)) }>{ c.DisplayName }</a></td>
+								<td class={ changeClass(c.NewStatus) }>{ c.OldStatus } → { c.NewStatus }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	}
+}
+
+templ controlsPage(user *auth.User, rows []db.ControlsNowRow) {
+	@layout("ISO 27002 controls", user) {
+		<div class="bar">
+			<h1>ISO/IEC 27002:2022 controls</h1>
+		</div>
+		<p class="muted small">Controls assessed by at least one automated check. A machine is compliant with a control when every check of the control passes on it, and failing when at least one fails.</p>
+		if len(rows) == 0 {
+			<p class="muted">No controls yet. They appear when the first scan report arrives.</p>
+		} else {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Control</th><th>Theme</th><th class="num">Machines compliant</th><th class="num">Machines failing</th><th class="num">Compliant</th><th class="num">{ fmt.Sprintf("Failing vs %d days ago", compareDays) }</th></tr></thead>
+					<tbody>
+						for _, c := range rows {
+							<tr>
+								<td><a href={ templ.SafeURL("/controls/" + url.PathEscape(c.ControlID)) }>{ c.ControlID }</a> { c.Title }</td>
+								<td class="small">{ c.Theme }</td>
+								<td class="num">{ fmt.Sprint(c.Compliant) }</td>
+								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
+								<td class="num">{ pct(c.Compliant, c.Compliant+c.Failing) }</td>
+								<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	}
+}
+
+templ controlPage(user *auth.User, v controlView) {
+	@layout("Control "+v.ID, user) {
+		<p><a href="/controls">← Controls</a></p>
+		<div class="bar">
+			<h1>
+				{ v.ID }
+				if v.Ctrl != nil {
+					{ " " + v.Ctrl.Title }
+				}
+			</h1>
+			if v.Ctrl != nil {
+				<span class="muted">{ v.Ctrl.Theme }</span>
+			}
+		</div>
+		<section class="card">
+			<div class="bar">
+				<h2>Machines compliant and failing</h2>
+				@rangeNav("/controls/"+url.PathEscape(v.ID)+"?", v.Range)
+			</div>
+			@lineChart(chartOpts{Label: "Machines compliant with and failing this control over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, controlSeries(v.Trend)...)
+		</section>
+		<h2>Checks</h2>
+		if len(v.Checks) == 0 {
+			<p class="muted">No automated checks assess this control.</p>
+		} else {
+			<div class="table-wrap">
+				<table>
+					<thead><tr><th>Severity</th><th>Check</th><th>Category</th><th class="num">Failing</th><th class="num">Passing</th></tr></thead>
+					<tbody>
+						for _, c := range v.Checks {
+							<tr>
+								<td>
+									if c.Failing > 0 {
+										<span class={ "sev", "sev-" + sevName(c.SevRank) }>{ sevName(c.SevRank) }</span>
+									}
+								</td>
+								<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.ID)) }>{ c.Title }</a> <span class="muted small">{ c.ID }</span></td>
+								<td class="small">{ c.Category }</td>
+								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
+								<td class="num">{ fmt.Sprint(c.Passing) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		}
+	}
+}
+
+templ assetTrend(v assetView) {
+	<section class="grid2 trend">
+		<div class="card">
+			<div class="bar">
+				<h2>Weighted score</h2>
+				@rangeNav(fmt.Sprintf("/assets/%d?tab=%s&", v.Asset.ID, url.QueryEscape(v.Tab)), v.Range)
+			</div>
+			@lineChart(chartOpts{Label: "Weighted score over time", Min: ptr(0), Max: ptr(100), Since: today().AddDate(0, 0, -v.Range), Until: today()}, assetScoreSeries(v.Trend))
+		</div>
+		<div class="card">
+			<h2>Failed checks by severity</h2>
+			@lineChart(chartOpts{Label: "Failed checks by severity over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, assetFailSeries(v.Trend)...)
+		</div>
+	</section>
+}
+
+templ changesTab(rows []db.AssetChangesRow) {
+	if len(rows) == 0 {
+		<p class="muted">No check has changed status on this machine yet. Changes appear from the second scan on.</p>
+	} else {
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>When</th><th>Check</th><th>Severity</th><th>Change</th></tr></thead>
+				<tbody>
+					for _, c := range rows {
+						<tr>
+							<td class="small">{ c.At.Format("2006-01-02 15:04") }</td>
+							<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.CheckID)) }>{ titleOr(c.Title, c.CheckID) }</a> <span class="muted small">{ c.CheckID }</span></td>
+							<td><span class={ "sev", "sev-" + c.Severity }>{ c.Severity }</span></td>
+							<td class={ changeClass(c.NewStatus) }>{ c.OldStatus } → { c.NewStatus }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}

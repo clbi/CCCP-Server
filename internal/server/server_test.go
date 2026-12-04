@@ -213,6 +213,50 @@ func TestWebSignInAndPages(t *testing.T) {
 	}
 	page("/audit")
 
+	// History and dashboards: a second scan where one check is fixed, then the aggregation job.
+	var m map[string]any
+	_ = json.Unmarshal(testdata(t, "scan-linux-weak.json"), &m)
+	m["Scan"].(map[string]any)["Id"] = "second-scan"
+	m["Scan"].(map[string]any)["StartedAt"] = time.Now().UTC().Format(time.RFC3339)
+	for _, r := range m["Results"].([]any) {
+		if res := r.(map[string]any); res["Id"] == "WC-LNX-ACC-001" {
+			res["Status"] = "Pass"
+		}
+	}
+	second, _ := json.Marshal(m)
+	if _, err := s.Store.Ingest(context.Background(), second, "import", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&jobs.History{Pool: s.Pool, Log: s.Log}).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dash := page("/")
+	for _, want := range []string{"Average weighted score", "Most failed checks", "<svg class=\"chart\"", "Fail → Pass"} {
+		if !strings.Contains(dash, want) {
+			t.Fatalf("dashboard misses %q", want)
+		}
+	}
+	page("/?range=1095")
+	if !strings.Contains(page("/checks?q=ACC-001"), "WC-LNX-ACC-001") {
+		t.Fatal("check list filter")
+	}
+	if c := page("/checks/WC-LNX-ACC-001?range=30"); !strings.Contains(c, "srv-weak") || !strings.Contains(c, "Fail → Pass") {
+		t.Fatal("check page misses the machine or its change")
+	}
+	page("/checks/WC-LNX-ACC-001?status=")
+	if !strings.Contains(page("/controls"), ">5.17<") {
+		t.Fatal("controls page misses 5.17")
+	}
+	page("/controls/5.17")
+	if !strings.Contains(page("/assets/"+id+"?tab=changes"), "Fail → Pass") {
+		t.Fatal("asset changes tab")
+	}
+	for _, missing := range []string{"/checks/NOPE", "/controls/99.99"} {
+		if resp, _ := c.Get(ts.URL + missing); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s: %d, want 404", missing, resp.StatusCode)
+		}
+	}
+
 	resp, _ = c.PostForm(ts.URL+"/logout", nil)
 	if resp, _ = c.Get(ts.URL + "/assets"); resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("still signed in after logout: %d", resp.StatusCode)

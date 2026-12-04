@@ -35,6 +35,20 @@ type AssetApp struct {
 	Version     string
 }
 
+type AssetDaily struct {
+	AssetID       int64
+	Day           time.Time
+	ScanStarted   time.Time
+	Score         *float64
+	WeightedScore *float64
+	Pass          int32
+	Fail          int32
+	FailCritical  int32
+	FailHigh      int32
+	FailMedium    int32
+	FailLow       int32
+}
+
 type AssetResult struct {
 	AssetID  int64
 	CheckID  string
@@ -70,6 +84,43 @@ type Check struct {
 	Nist        []string
 	Source      string
 	UpdatedAt   time.Time
+}
+
+type CheckDaily struct {
+	Day     time.Time
+	CheckID string
+	Pass    int32
+	Fail    int32
+	Error   int32
+}
+
+type Control struct {
+	ID         string
+	Theme      string
+	Title      string
+	Assessment string
+	UpdatedAt  time.Time
+}
+
+type ControlDaily struct {
+	Day             time.Time
+	ControlID       string
+	AssetsCompliant int32
+	AssetsFailing   int32
+	FailedChecks    int32
+}
+
+type FleetDaily struct {
+	Day                time.Time
+	Assets             int32
+	Scanned7d          int32
+	AvgWeightedScore   *float64
+	AssetsWithCritical int32
+	AssetsWithHigh     int32
+	FailCritical       int32
+	FailHigh           int32
+	FailMedium         int32
+	FailLow            int32
 }
 
 type HostKey struct {

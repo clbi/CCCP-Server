@@ -178,3 +178,206 @@ INSERT INTO audit_log (actor, action, target, detail) VALUES ($1, $2, $3, $4);
 
 -- name: ListAudit :many
 SELECT * FROM audit_log ORDER BY at DESC LIMIT $1;
+
+-- name: UpsertControls :exec
+INSERT INTO controls (id, theme, title, assessment, updated_at)
+SELECT t.id, t.theme, t.title, t.assessment, now()
+FROM (SELECT unnest(@ids::text[]) AS id,
+             unnest(@themes::text[]) AS theme,
+             unnest(@titles::text[]) AS title,
+             unnest(@assessments::text[]) AS assessment) AS t
+ON CONFLICT (id) DO UPDATE SET theme = excluded.theme, title = excluded.title, assessment = excluded.assessment, updated_at = now();
+
+-- History and trends (milestone 3). Days are UTC dates.
+
+-- name: RefreshAssetDaily :execrows
+-- The last scan of each asset per day, for scans received since $1 (a late, older import never replaces a newer scan).
+INSERT INTO asset_daily (asset_id, day, scan_started, score, weighted_score, pass, fail, fail_critical, fail_high, fail_medium, fail_low)
+SELECT DISTINCT ON (s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date)
+       s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date, s.started_at, s.score, s.weighted_score,
+       s.pass, s.fail, s.fail_critical, s.fail_high, s.fail_medium, s.fail_low
+FROM scans s
+WHERE s.received_at >= sqlc.arg(since)::timestamptz
+ORDER BY s.asset_id, (s.started_at AT TIME ZONE 'UTC')::date, s.started_at DESC
+ON CONFLICT (asset_id, day) DO UPDATE SET
+    scan_started = excluded.scan_started, score = excluded.score, weighted_score = excluded.weighted_score,
+    pass = excluded.pass, fail = excluded.fail, fail_critical = excluded.fail_critical, fail_high = excluded.fail_high,
+    fail_medium = excluded.fail_medium, fail_low = excluded.fail_low
+WHERE excluded.scan_started >= asset_daily.scan_started;
+
+-- name: FleetNow :one
+SELECT count(*)::int AS assets,
+       (count(*) FILTER (WHERE a.last_scan_at >= now() - interval '7 days'))::int AS scanned_7d,
+       coalesce(avg(s.weighted_score), -1)::float8 AS avg_weighted_score, -- -1: no scores yet
+       (count(*) FILTER (WHERE s.fail_critical > 0))::int AS assets_with_critical,
+       (count(*) FILTER (WHERE s.fail_high > 0))::int AS assets_with_high,
+       coalesce(sum(s.fail_critical), 0)::int AS fail_critical,
+       coalesce(sum(s.fail_high), 0)::int AS fail_high,
+       coalesce(sum(s.fail_medium), 0)::int AS fail_medium,
+       coalesce(sum(s.fail_low), 0)::int AS fail_low
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id;
+
+-- name: UpsertFleetDaily :exec
+INSERT INTO fleet_daily (day, assets, scanned_7d, avg_weighted_score, assets_with_critical, assets_with_high, fail_critical, fail_high, fail_medium, fail_low)
+SELECT sqlc.arg(day)::date, count(*), count(*) FILTER (WHERE a.last_scan_at >= now() - interval '7 days'), avg(s.weighted_score),
+       count(*) FILTER (WHERE s.fail_critical > 0), count(*) FILTER (WHERE s.fail_high > 0),
+       coalesce(sum(s.fail_critical), 0), coalesce(sum(s.fail_high), 0), coalesce(sum(s.fail_medium), 0), coalesce(sum(s.fail_low), 0)
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id
+ON CONFLICT (day) DO UPDATE SET
+    assets = excluded.assets, scanned_7d = excluded.scanned_7d, avg_weighted_score = excluded.avg_weighted_score,
+    assets_with_critical = excluded.assets_with_critical, assets_with_high = excluded.assets_with_high,
+    fail_critical = excluded.fail_critical, fail_high = excluded.fail_high, fail_medium = excluded.fail_medium, fail_low = excluded.fail_low;
+
+-- name: DeleteCheckDaily :exec
+DELETE FROM check_daily WHERE day = sqlc.arg(day)::date;
+
+-- name: InsertCheckDaily :exec
+INSERT INTO check_daily (day, check_id, pass, fail, error)
+SELECT sqlc.arg(day)::date, check_id, count(*) FILTER (WHERE status = 'Pass'), count(*) FILTER (WHERE status = 'Fail'), count(*) FILTER (WHERE status = 'Error')
+FROM asset_results
+GROUP BY check_id;
+
+-- name: DeleteControlDaily :exec
+DELETE FROM control_daily WHERE day = sqlc.arg(day)::date;
+
+-- name: InsertControlDaily :exec
+INSERT INTO control_daily (day, control_id, assets_compliant, assets_failing, failed_checks)
+SELECT sqlc.arg(day)::date, ac.control_id,
+       count(*) FILTER (WHERE ac.passing AND NOT ac.failing), count(*) FILTER (WHERE ac.failing), coalesce(sum(ac.failed), 0)
+FROM (SELECT r.asset_id, ctl AS control_id,
+             bool_or(r.status = 'Fail') AS failing, bool_or(r.status = 'Pass') AS passing,
+             count(*) FILTER (WHERE r.status = 'Fail') AS failed
+      FROM asset_results r
+      JOIN checks c ON c.id = r.check_id
+      CROSS JOIN LATERAL unnest(c.iso27002) AS ctl
+      GROUP BY r.asset_id, ctl) AS ac
+GROUP BY ac.control_id;
+
+-- name: DeleteOldAggregates :one
+WITH a AS (DELETE FROM asset_daily WHERE asset_daily.day < sqlc.arg(before)::date RETURNING 1),
+     f AS (DELETE FROM fleet_daily WHERE fleet_daily.day < sqlc.arg(before)::date RETURNING 1),
+     c AS (DELETE FROM check_daily WHERE check_daily.day < sqlc.arg(before)::date RETURNING 1),
+     k AS (DELETE FROM control_daily WHERE control_daily.day < sqlc.arg(before)::date RETURNING 1)
+SELECT ((SELECT count(*) FROM a) + (SELECT count(*) FROM f) + (SELECT count(*) FROM c) + (SELECT count(*) FROM k))::bigint AS removed;
+
+-- name: FleetTrend :many
+SELECT * FROM fleet_daily WHERE day >= sqlc.arg(since)::date ORDER BY day;
+
+-- name: TopFailingChecks :many
+-- The checks that fail on most assets now, worst severity first, with the number failing on an earlier day.
+SELECT r.check_id, c.title, c.category,
+       min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END)::int AS sev_rank,
+       (count(*) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       count(*)::int AS assessed,
+       coalesce((SELECT d.fail FROM check_daily d WHERE d.check_id = r.check_id AND d.day = (SELECT max(day) FROM check_daily WHERE day <= sqlc.arg(compare_day)::date)), -1)::int AS failing_before -- -1: unknown
+FROM asset_results r
+JOIN checks c ON c.id = r.check_id
+GROUP BY r.check_id, c.title, c.category
+HAVING count(*) FILTER (WHERE r.status = 'Fail') > 0
+ORDER BY sev_rank, failing DESC, r.check_id
+LIMIT sqlc.arg(lim);
+
+-- name: ControlsNow :many
+-- Every ISO control assessed by at least one check, with how many assets comply now and on an earlier day.
+WITH ac AS (
+    SELECT r.asset_id, ctl AS control_id,
+           bool_or(r.status = 'Fail') AS failing, bool_or(r.status = 'Pass') AS passing,
+           count(*) FILTER (WHERE r.status = 'Fail') AS failed
+    FROM asset_results r
+    JOIN checks c ON c.id = r.check_id
+    CROSS JOIN LATERAL unnest(c.iso27002) AS ctl
+    GROUP BY r.asset_id, ctl
+), now_ AS (
+    SELECT control_id, (count(*) FILTER (WHERE passing AND NOT failing))::int AS compliant,
+           (count(*) FILTER (WHERE failing))::int AS failing, coalesce(sum(failed), 0)::int AS failed_checks
+    FROM ac GROUP BY control_id
+)
+SELECT n.control_id::text AS control_id, coalesce(k.theme, '')::text AS theme, coalesce(k.title, '')::text AS title,
+       n.compliant, n.failing, n.failed_checks,
+       coalesce((SELECT d.assets_failing FROM control_daily d WHERE d.control_id = n.control_id AND d.day = (SELECT max(day) FROM control_daily WHERE day <= sqlc.arg(compare_day)::date)), -1)::int AS failing_before -- -1: unknown
+FROM now_ n
+LEFT JOIN controls k ON k.id = n.control_id
+ORDER BY n.control_id; -- the web layer sorts naturally (5.9 before 5.10)
+
+-- name: RecentChanges :many
+SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, ch.asset_id, a.display_name, coalesce(c.title, '')::text AS title
+FROM result_changes ch
+JOIN assets a ON a.id = ch.asset_id
+LEFT JOIN checks c ON c.id = ch.check_id
+WHERE ch.old_status <> '' AND ch.at >= sqlc.arg(since)::timestamptz
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: ChangeCounts :one
+-- Status changes since a time, not counting the first scan of an asset.
+SELECT (count(*) FILTER (WHERE new_status = 'Fail' AND old_status <> 'Fail'))::int AS new_failures,
+       (count(*) FILTER (WHERE old_status = 'Fail' AND new_status = 'Pass'))::int AS fixed
+FROM result_changes
+WHERE old_status <> '' AND at >= sqlc.arg(since)::timestamptz;
+
+-- name: ListChecksOverview :many
+SELECT c.id, c.title, c.category, c.app, c.iso27002,
+       coalesce(min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END), 4)::int AS sev_rank,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Pass'))::int AS passing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Error'))::int AS errors
+FROM checks c
+LEFT JOIN asset_results r ON r.check_id = c.id
+WHERE (sqlc.arg(q)::text = '' OR c.id ILIKE '%' || sqlc.arg(q)::text || '%' OR c.title ILIKE '%' || sqlc.arg(q)::text || '%' OR c.category ILIKE '%' || sqlc.arg(q)::text || '%')
+GROUP BY c.id
+HAVING count(r.asset_id) > 0 OR sqlc.arg(q)::text <> ''
+ORDER BY failing DESC, sev_rank, c.id;
+
+-- name: GetCheck :one
+SELECT * FROM checks WHERE id = $1;
+
+-- name: CheckTrend :many
+SELECT day, pass, fail, error FROM check_daily WHERE check_id = sqlc.arg(check_id) AND day >= sqlc.arg(since)::date ORDER BY day;
+
+-- name: CheckAssets :many
+SELECT r.asset_id, a.display_name, a.fqdn, a.os, r.status, r.severity, r.message, r.since
+FROM asset_results r
+JOIN assets a ON a.id = r.asset_id
+WHERE r.check_id = sqlc.arg(check_id) AND (sqlc.arg(status)::text = '' OR r.status = sqlc.arg(status)::text)
+ORDER BY r.since DESC, a.display_name;
+
+-- name: CheckChanges :many
+SELECT ch.at, ch.old_status, ch.new_status, ch.asset_id, a.display_name
+FROM result_changes ch
+JOIN assets a ON a.id = ch.asset_id
+WHERE ch.check_id = sqlc.arg(check_id) AND ch.old_status <> ''
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: GetControl :one
+SELECT * FROM controls WHERE id = $1;
+
+-- name: ControlTrend :many
+SELECT day, assets_compliant, assets_failing, failed_checks FROM control_daily
+WHERE control_id = sqlc.arg(control_id) AND day >= sqlc.arg(since)::date ORDER BY day;
+
+-- name: ControlChecks :many
+SELECT c.id, c.title, c.category,
+       coalesce(min(CASE r.severity WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Low' THEN 3 ELSE 4 END), 4)::int AS sev_rank,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Fail'))::int AS failing,
+       (count(r.asset_id) FILTER (WHERE r.status = 'Pass'))::int AS passing
+FROM checks c
+LEFT JOIN asset_results r ON r.check_id = c.id
+WHERE sqlc.arg(control_id)::text = ANY (c.iso27002)
+GROUP BY c.id
+ORDER BY failing DESC, sev_rank, c.id;
+
+-- name: AssetTrend :many
+SELECT day, weighted_score, score, pass, fail, fail_critical, fail_high, fail_medium, fail_low
+FROM asset_daily WHERE asset_id = sqlc.arg(asset_id) AND day >= sqlc.arg(since)::date ORDER BY day;
+
+-- name: AssetChanges :many
+SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, coalesce(c.title, '')::text AS title, coalesce(r.severity, '')::text AS severity
+FROM result_changes ch
+LEFT JOIN checks c ON c.id = ch.check_id
+LEFT JOIN asset_results r ON r.asset_id = ch.asset_id AND r.check_id = ch.check_id
+WHERE ch.asset_id = sqlc.arg(asset_id) AND ch.old_status <> ''
+ORDER BY ch.at DESC, ch.id DESC
+LIMIT sqlc.arg(lim);

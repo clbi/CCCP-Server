@@ -189,6 +189,9 @@ func (s *Store) storeScan(ctx context.Context, sc *Scan, raw []byte, src Source,
 		if err != nil {
 			return err
 		}
+		if err := upsertControls(ctx, q, sc); err != nil {
+			return err
+		}
 		if a.LastScanAt != nil && started.Before(*a.LastScanAt) {
 			out.Historic = true // a late, older report: history only
 			return nil
@@ -296,6 +299,30 @@ func (s *Store) replaceResults(ctx context.Context, q *db.Queries, assetID, scan
 		if _, err := q.InsertResultChanges(ctx, changes); err != nil {
 			return fmt.Errorf("store result changes: %w", err)
 		}
+	}
+	return nil
+}
+
+// upsertControls keeps the ISO 27002 control names from the report, so control pages can show titles.
+func upsertControls(ctx context.Context, q *db.Queries, sc *Scan) error {
+	var p db.UpsertControlsParams
+	seen := map[string]bool{}
+	for _, c := range sc.Controls {
+		id := strings.TrimSpace(string(c.ID))
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		p.Ids = append(p.Ids, id)
+		p.Themes = append(p.Themes, string(c.Theme))
+		p.Titles = append(p.Titles, string(c.Title))
+		p.Assessments = append(p.Assessments, string(c.Assessment))
+	}
+	if len(p.Ids) == 0 {
+		return nil
+	}
+	if err := q.UpsertControls(ctx, p); err != nil {
+		return fmt.Errorf("store controls: %w", err)
 	}
 	return nil
 }

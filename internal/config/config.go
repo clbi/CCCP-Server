@@ -34,6 +34,8 @@ type Config struct {
 	// Retention. Raw reports are large (~60 KB compressed each) and kept shorter than the normalised history.
 	ScanRetention time.Duration // CCCP_RETENTION_DAYS, default 395 (13 months)
 	RawRetention  time.Duration // CCCP_RAW_RETENTION_DAYS, default 30
+	// Daily aggregates for trend charts are tiny and kept longest.
+	AggregateRetention time.Duration // CCCP_AGGREGATE_RETENTION_DAYS, default 1095 (3 years)
 
 	// InventoryMode turns on the asset inventory features (directory import, "never scanned"). CCCP_INVENTORY.
 	InventoryMode bool
@@ -110,6 +112,8 @@ func Load(getenv func(string) string) (Config, error) {
 		ImportDir:     get("CCCP_IMPORT_DIR", ""),
 		ScanRetention: time.Duration(num("CCCP_RETENTION_DAYS", 395)) * 24 * time.Hour,
 		RawRetention:  time.Duration(num("CCCP_RAW_RETENTION_DAYS", 30)) * 24 * time.Hour,
+
+		AggregateRetention: time.Duration(num("CCCP_AGGREGATE_RETENTION_DAYS", 1095)) * 24 * time.Hour,
 	}
 	if d, err := time.ParseDuration(get("CCCP_IMPORT_INTERVAL", "5m")); err != nil || d < 10*time.Second {
 		errs = append(errs, fmt.Errorf("CCCP_IMPORT_INTERVAL: must be a duration of at least 10s, like 5m"))
@@ -145,6 +149,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.RawRetention > c.ScanRetention {
 		c.RawRetention = c.ScanRetention
+	}
+	if c.AggregateRetention < c.ScanRetention {
+		c.AggregateRetention = c.ScanRetention
 	}
 	return c, errors.Join(errs...)
 }

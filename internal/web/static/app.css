@@ -58,3 +58,33 @@ tr:last-child td { border-bottom: 0; }
 .sev-Critical { color: var(--crit); }
 .sev-High { color: var(--high); }
 details summary { cursor: pointer; }
+h2 { font-size: 1.1rem; margin: 24px 0 10px; }
+.card h2, .card .bar h2 { margin-top: 0; }
+.card .bar { margin: 0 0 8px; }
+h2 a.small { font-weight: normal; margin-left: 8px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 16px; margin-top: 16px; }
+.grid2 > section { min-width: 0; }
+.tile-link { color: var(--text); display: block; }
+.tile-link:hover { text-decoration: none; border-color: var(--accent); }
+.range { margin: 0; }
+.range a { font-size: .85rem; padding: 2px 10px; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 15px; }
+.chart polyline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart circle { stroke: var(--card); stroke-width: 1; }
+.s-accent polyline, .legend .s-accent::before { stroke: var(--accent); background: var(--accent); }
+.s-crit polyline, .legend .s-crit::before { stroke: var(--crit); background: var(--crit); }
+.s-high polyline, .legend .s-high::before { stroke: var(--high); background: var(--high); }
+.s-ok polyline, .legend .s-ok::before { stroke: var(--ok); background: var(--ok); }
+.s-muted polyline, .legend .s-muted::before { stroke: var(--muted); background: var(--muted); }
+.s-accent circle { fill: var(--accent); } .s-crit circle { fill: var(--crit); } .s-high circle { fill: var(--high); }
+.s-ok circle { fill: var(--ok); } .s-muted circle { fill: var(--muted); }
+.legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 0; margin: 6px 0 0; font-size: .85rem; color: var(--muted); }
+.legend li::before { content: ""; display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
+.chart-empty { margin: 24px 0; }
+.delta { color: var(--muted); }
+.delta.worse, .change.worse { color: var(--crit); }
+.delta.better, .change.better { color: var(--ok); }
+.has-fail { font-weight: 700; }
+.trend { margin-bottom: 8px; }
