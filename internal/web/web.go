@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/clbi/CCCP-Server/internal/alerts"
 	"github.com/clbi/CCCP-Server/internal/auth"
 	"github.com/clbi/CCCP-Server/internal/db"
 )
@@ -32,6 +33,10 @@ type Web struct {
 	Log  *slog.Logger
 	// AnsibleToken lets inventory scripts read /ansible/inventory.* without a session (empty: off).
 	AnsibleToken string
+	Inventory    bool // inventory mode (CCCP_INVENTORY)
+	LDAPEnabled  bool
+	SilentDays   int
+	Alerts       *alerts.Notifier
 }
 
 // Register adds the page routes to mux.
@@ -57,6 +62,11 @@ func (h *Web) Register(mux *http.ServeMux) {
 	mux.Handle("GET /settings/priority", auth.RequireAdmin(http.HandlerFunc(h.weights)))
 	mux.Handle("POST /settings/priority", auth.RequireAdmin(http.HandlerFunc(h.saveWeights)))
 	mux.Handle("GET /ansible/{file}", http.HandlerFunc(h.inventory))
+	mux.Handle("GET /inventory", auth.RequireUser(http.HandlerFunc(h.inventoryPage)))
+	mux.Handle("POST /inventory/import", auth.RequireAdmin(http.HandlerFunc(h.importInventory)))
+	mux.Handle("GET /settings", auth.RequireAdmin(http.HandlerFunc(h.settings)))
+	mux.Handle("POST /settings/webhooks", auth.RequireAdmin(http.HandlerFunc(h.addWebhook)))
+	mux.Handle("POST /settings/webhooks/{id}/{action}", auth.RequireAdmin(http.HandlerFunc(h.webhookAction)))
 }
 
 var loginErrors = map[string]string{
@@ -82,12 +92,16 @@ func (h *Web) login(w http.ResponseWriter, r *http.Request) {
 
 func (h *Web) assets(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	rows, err := db.New(h.Pool).ListAssets(r.Context(), q)
+	kind := r.URL.Query().Get("kind")
+	if kind != "host" && kind != "tenant" {
+		kind = ""
+	}
+	rows, err := db.New(h.Pool).ListAssetsByKind(r.Context(), db.ListAssetsByKindParams{Kind: kind, Q: q})
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
-	h.render(w, r, assetsPage(auth.UserFrom(r.Context()), q, rows))
+	h.render(w, r, assetsPage(auth.UserFrom(r.Context()), q, kind, rows))
 }
 
 func (h *Web) asset(w http.ResponseWriter, r *http.Request) {

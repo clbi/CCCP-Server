@@ -41,6 +41,7 @@ func newServer(t *testing.T) (*server.Server, *httptest.Server) {
 			"CCCP_MAX_UPLOAD_MB":    "8",
 			"CCCP_DATA_DIR":         dataDir,
 			"CCCP_ANSIBLE_TOKEN":    ansibleToken,
+			"CCCP_INVENTORY":        "true",
 		}[k]
 	})
 	if err != nil {

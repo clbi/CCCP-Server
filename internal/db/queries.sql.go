@@ -47,6 +47,20 @@ func (q *Queries) AddAudit(ctx context.Context, arg AddAuditParams) error {
 	return err
 }
 
+const addWebhookSent = `-- name: AddWebhookSent :exec
+INSERT INTO webhook_sent (webhook_id, key) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING
+`
+
+type AddWebhookSentParams struct {
+	WebhookID int64
+	Keys      []string
+}
+
+func (q *Queries) AddWebhookSent(ctx context.Context, arg AddWebhookSentParams) error {
+	_, err := q.db.Exec(ctx, addWebhookSent, arg.WebhookID, arg.Keys)
+	return err
+}
+
 const assetChanges = `-- name: AssetChanges :many
 SELECT ch.at, ch.old_status, ch.new_status, ch.check_id, coalesce(c.title, '')::text AS title, coalesce(r.severity, '')::text AS severity
 FROM result_changes ch
@@ -649,7 +663,7 @@ func (q *Queries) CountMSRCFixes(ctx context.Context) (int32, error) {
 const createAsset = `-- name: CreateAsset :one
 INSERT INTO assets (kind, machine_id, fqdn, display_name)
 VALUES ($1, $2, $3, $4)
-RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at
+RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at
 `
 
 type CreateAssetParams struct {
@@ -694,6 +708,12 @@ func (q *Queries) CreateAsset(ctx context.Context, arg CreateAssetParams) (Asset
 		&i.Bucket,
 		&i.RiskReason,
 		&i.PriorityAt,
+		&i.DirSource,
+		&i.DirDn,
+		&i.DirOs,
+		&i.DirEnabled,
+		&i.DirLastLogon,
+		&i.DirSeenAt,
 	)
 	return i, err
 }
@@ -875,6 +895,35 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) er
 	return err
 }
 
+const createWebhook = `-- name: CreateWebhook :one
+INSERT INTO webhooks (name, url, kind, on_kev, on_silent, silent_days, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id
+`
+
+type CreateWebhookParams struct {
+	Name       string
+	Url        string
+	Kind       string
+	OnKev      bool
+	OnSilent   bool
+	SilentDays int32
+	CreatedBy  string
+}
+
+func (q *Queries) CreateWebhook(ctx context.Context, arg CreateWebhookParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createWebhook,
+		arg.Name,
+		arg.Url,
+		arg.Kind,
+		arg.OnKev,
+		arg.OnSilent,
+		arg.SilentDays,
+		arg.CreatedBy,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const deleteAssetApps = `-- name: DeleteAssetApps :exec
 DELETE FROM asset_apps WHERE asset_id = $1
 `
@@ -962,6 +1011,15 @@ func (q *Queries) DeleteOldAggregates(ctx context.Context, before time.Time) (in
 	return removed, err
 }
 
+const deleteOldWebhookSent = `-- name: DeleteOldWebhookSent :exec
+DELETE FROM webhook_sent WHERE sent_at < $1
+`
+
+func (q *Queries) DeleteOldWebhookSent(ctx context.Context, sentAt time.Time) error {
+	_, err := q.db.Exec(ctx, deleteOldWebhookSent, sentAt)
+	return err
+}
+
 const deleteSBOMComponents = `-- name: DeleteSBOMComponents :exec
 DELETE FROM sbom_components WHERE asset_id = $1
 `
@@ -990,6 +1048,15 @@ func (q *Queries) DeleteUnusedVulnerabilities(ctx context.Context) (int64, error
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteWebhook = `-- name: DeleteWebhook :exec
+DELETE FROM webhooks WHERE id = $1
+`
+
+func (q *Queries) DeleteWebhook(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteWebhook, id)
+	return err
 }
 
 const fleetNow = `-- name: FleetNow :one
@@ -1100,7 +1167,7 @@ func (q *Queries) FleetVulnCounts(ctx context.Context) (FleetVulnCountsRow, erro
 }
 
 const getAsset = `-- name: GetAsset :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at FROM assets WHERE id = $1
 `
 
 func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
@@ -1133,12 +1200,18 @@ func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
 		&i.Bucket,
 		&i.RiskReason,
 		&i.PriorityAt,
+		&i.DirSource,
+		&i.DirDn,
+		&i.DirOs,
+		&i.DirEnabled,
+		&i.DirLastLogon,
+		&i.DirSeenAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDN = `-- name: GetAssetByFQDN :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error) {
@@ -1171,12 +1244,18 @@ func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error
 		&i.Bucket,
 		&i.RiskReason,
 		&i.PriorityAt,
+		&i.DirSource,
+		&i.DirDn,
+		&i.DirOs,
+		&i.DirEnabled,
+		&i.DirLastLogon,
+		&i.DirSeenAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDNWithoutMachineID = `-- name: GetAssetByFQDNWithoutMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn string) (Asset, error) {
@@ -1209,12 +1288,18 @@ func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn strin
 		&i.Bucket,
 		&i.RiskReason,
 		&i.PriorityAt,
+		&i.DirSource,
+		&i.DirDn,
+		&i.DirOs,
+		&i.DirEnabled,
+		&i.DirLastLogon,
+		&i.DirSeenAt,
 	)
 	return i, err
 }
 
 const getAssetByMachineID = `-- name: GetAssetByMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at FROM assets WHERE machine_id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at, criticality, exposure, owner, notes, risk_score, bucket, risk_reason, priority_at, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at FROM assets WHERE machine_id = $1
 `
 
 func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (Asset, error) {
@@ -1247,6 +1332,12 @@ func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (A
 		&i.Bucket,
 		&i.RiskReason,
 		&i.PriorityAt,
+		&i.DirSource,
+		&i.DirDn,
+		&i.DirOs,
+		&i.DirEnabled,
+		&i.DirLastLogon,
+		&i.DirSeenAt,
 	)
 	return i, err
 }
@@ -1514,6 +1605,29 @@ func (q *Queries) GetVulnerability(ctx context.Context, id string) (Vulnerabilit
 	return i, err
 }
 
+const getWebhook = `-- name: GetWebhook :one
+SELECT id, name, url, kind, on_kev, on_silent, silent_days, created_by, created_at, last_sent_at, last_error FROM webhooks WHERE id = $1
+`
+
+func (q *Queries) GetWebhook(ctx context.Context, id int64) (Webhook, error) {
+	row := q.db.QueryRow(ctx, getWebhook, id)
+	var i Webhook
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Url,
+		&i.Kind,
+		&i.OnKev,
+		&i.OnSilent,
+		&i.SilentDays,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.LastSentAt,
+		&i.LastError,
+	)
+	return i, err
+}
+
 const importedFileSeen = `-- name: ImportedFileSeen :one
 SELECT EXISTS (SELECT 1 FROM imported_files WHERE path = $1 AND size = $2 AND mod_time = $3)
 `
@@ -1623,6 +1737,175 @@ type InsertSBOMComponentsParams struct {
 	Publisher string
 	Purl      string
 	Cpe       string
+}
+
+const inventoryCounts = `-- name: InventoryCounts :one
+SELECT (count(*) FILTER (WHERE kind = 'host'))::int AS hosts,
+       (count(*) FILTER (WHERE kind = 'host' AND last_scan_at IS NULL))::int AS never_scanned,
+       (count(*) FILTER (WHERE kind = 'host' AND last_scan_at < $1::timestamptz))::int AS silent,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source <> '' AND NOT dir_enabled))::int AS disabled,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source = '' AND last_scan_at IS NOT NULL))::int AS not_in_directory,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source <> '' AND dir_seen_at < $2::timestamptz))::int AS gone,
+       (count(*) FILTER (WHERE kind = 'tenant'))::int AS tenants
+FROM assets
+`
+
+type InventoryCountsParams struct {
+	SilentBefore time.Time
+	GoneBefore   time.Time
+}
+
+type InventoryCountsRow struct {
+	Hosts          int32
+	NeverScanned   int32
+	Silent         int32
+	Disabled       int32
+	NotInDirectory int32
+	Gone           int32
+	Tenants        int32
+}
+
+func (q *Queries) InventoryCounts(ctx context.Context, arg InventoryCountsParams) (InventoryCountsRow, error) {
+	row := q.db.QueryRow(ctx, inventoryCounts, arg.SilentBefore, arg.GoneBefore)
+	var i InventoryCountsRow
+	err := row.Scan(
+		&i.Hosts,
+		&i.NeverScanned,
+		&i.Silent,
+		&i.Disabled,
+		&i.NotInDirectory,
+		&i.Gone,
+		&i.Tenants,
+	)
+	return i, err
+}
+
+const inventoryList = `-- name: InventoryList :many
+SELECT id, display_name, fqdn, os, dir_os, dir_source, dir_enabled, dir_last_logon, dir_seen_at, first_seen, last_scan_at
+FROM assets
+WHERE kind = 'host' AND CASE $1::text
+    WHEN 'never'    THEN last_scan_at IS NULL
+    WHEN 'silent'   THEN last_scan_at < $2::timestamptz
+    WHEN 'disabled' THEN dir_source <> '' AND NOT dir_enabled
+    WHEN 'unlisted' THEN dir_source = '' AND last_scan_at IS NOT NULL
+    WHEN 'gone'     THEN dir_source <> '' AND dir_seen_at < $3::timestamptz
+    ELSE true END
+ORDER BY last_scan_at NULLS FIRST, display_name
+LIMIT 5000
+`
+
+type InventoryListParams struct {
+	View         string
+	SilentBefore time.Time
+	GoneBefore   time.Time
+}
+
+type InventoryListRow struct {
+	ID           int64
+	DisplayName  string
+	Fqdn         string
+	Os           string
+	DirOs        string
+	DirSource    string
+	DirEnabled   bool
+	DirLastLogon *time.Time
+	DirSeenAt    *time.Time
+	FirstSeen    time.Time
+	LastScanAt   *time.Time
+}
+
+// view: never (never scanned), silent (no scan since silent_before), disabled (disabled in the directory),
+// unlisted (scanned but not in the directory), gone (no longer listed by the directory).
+func (q *Queries) InventoryList(ctx context.Context, arg InventoryListParams) ([]InventoryListRow, error) {
+	rows, err := q.db.Query(ctx, inventoryList, arg.View, arg.SilentBefore, arg.GoneBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InventoryListRow
+	for rows.Next() {
+		var i InventoryListRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DisplayName,
+			&i.Fqdn,
+			&i.Os,
+			&i.DirOs,
+			&i.DirSource,
+			&i.DirEnabled,
+			&i.DirLastLogon,
+			&i.DirSeenAt,
+			&i.FirstSeen,
+			&i.LastScanAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const kEVFindings = `-- name: KEVFindings :many
+SELECT av.asset_id, a.display_name, av.vuln_id, av.package, coalesce(v.kev_due, '0001-01-01'::date)::date AS kev_due, v.kev_ransomware
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id AND v.kev
+JOIN assets a ON a.id = av.asset_id
+WHERE av.confidence = 'exact'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'vuln' AND ra.ref = av.vuln_id AND (ra.asset_id IS NULL OR ra.asset_id = av.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date)
+ORDER BY a.display_name, av.vuln_id
+`
+
+type KEVFindingsRow struct {
+	AssetID       int64
+	DisplayName   string
+	VulnID        string
+	Package       string
+	KevDue        time.Time
+	KevRansomware bool
+}
+
+// Known exploited vulnerabilities on machines (exact matches), not covered by an active risk acceptance.
+func (q *Queries) KEVFindings(ctx context.Context) ([]KEVFindingsRow, error) {
+	rows, err := q.db.Query(ctx, kEVFindings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KEVFindingsRow
+	for rows.Next() {
+		var i KEVFindingsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.DisplayName,
+			&i.VulnID,
+			&i.Package,
+			&i.KevDue,
+			&i.KevRansomware,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const latestDirectorySeen = `-- name: LatestDirectorySeen :one
+SELECT coalesce(max(dir_seen_at), '0001-01-01'::timestamptz)::timestamptz FROM assets WHERE dir_source <> ''
+`
+
+func (q *Queries) LatestDirectorySeen(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, latestDirectorySeen)
+	var column_1 time.Time
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const latestSBOM = `-- name: LatestSBOM :one
@@ -1813,6 +2096,75 @@ func (q *Queries) ListAssets(ctx context.Context, q_ string) ([]ListAssetsRow, e
 			&i.Family,
 			&i.Platform,
 			&i.LastScanAt,
+			&i.Score,
+			&i.WeightedScore,
+			&i.FailCritical,
+			&i.FailHigh,
+			&i.FailMedium,
+			&i.FailLow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetsByKind = `-- name: ListAssetsByKind :many
+SELECT a.id, a.kind, a.display_name, a.fqdn, a.os, a.family, a.platform, a.last_scan_at, a.dir_source,
+       s.score, s.weighted_score, s.fail_critical, s.fail_high, s.fail_medium, s.fail_low
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id
+WHERE ($1::text = '' OR a.kind = $1::text)
+  AND ($2::text = '' OR a.display_name ILIKE '%' || $2::text || '%' OR a.fqdn ILIKE '%' || $2::text || '%' OR a.os ILIKE '%' || $2::text || '%')
+ORDER BY coalesce(s.fail_critical, 0) DESC, coalesce(s.fail_high, 0) DESC, a.display_name
+`
+
+type ListAssetsByKindParams struct {
+	Kind string
+	Q    string
+}
+
+type ListAssetsByKindRow struct {
+	ID            int64
+	Kind          string
+	DisplayName   string
+	Fqdn          string
+	Os            string
+	Family        string
+	Platform      string
+	LastScanAt    *time.Time
+	DirSource     string
+	Score         *float64
+	WeightedScore *float64
+	FailCritical  *int32
+	FailHigh      *int32
+	FailMedium    *int32
+	FailLow       *int32
+}
+
+func (q *Queries) ListAssetsByKind(ctx context.Context, arg ListAssetsByKindParams) ([]ListAssetsByKindRow, error) {
+	rows, err := q.db.Query(ctx, listAssetsByKind, arg.Kind, arg.Q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssetsByKindRow
+	for rows.Next() {
+		var i ListAssetsByKindRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.DisplayName,
+			&i.Fqdn,
+			&i.Os,
+			&i.Family,
+			&i.Platform,
+			&i.LastScanAt,
+			&i.DirSource,
 			&i.Score,
 			&i.WeightedScore,
 			&i.FailCritical,
@@ -2249,6 +2601,42 @@ func (q *Queries) ListVulnerabilities(ctx context.Context, arg ListVulnerabiliti
 			&i.Assets,
 			&i.Packages,
 			&i.Uncertain,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhooks = `-- name: ListWebhooks :many
+SELECT id, name, url, kind, on_kev, on_silent, silent_days, created_by, created_at, last_sent_at, last_error FROM webhooks ORDER BY id
+`
+
+func (q *Queries) ListWebhooks(ctx context.Context) ([]Webhook, error) {
+	rows, err := q.db.Query(ctx, listWebhooks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Webhook
+	for rows.Next() {
+		var i Webhook
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Url,
+			&i.Kind,
+			&i.OnKev,
+			&i.OnSilent,
+			&i.SilentDays,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.LastSentAt,
+			&i.LastError,
 		); err != nil {
 			return nil, err
 		}
@@ -2739,6 +3127,53 @@ func (q *Queries) SetSetting(ctx context.Context, arg SetSettingParams) error {
 	return err
 }
 
+const setWebhookResult = `-- name: SetWebhookResult :exec
+UPDATE webhooks SET last_sent_at = CASE WHEN $1::text = '' THEN now() ELSE last_sent_at END, last_error = $1::text
+WHERE id = $2
+`
+
+type SetWebhookResultParams struct {
+	Error string
+	ID    int64
+}
+
+func (q *Queries) SetWebhookResult(ctx context.Context, arg SetWebhookResultParams) error {
+	_, err := q.db.Exec(ctx, setWebhookResult, arg.Error, arg.ID)
+	return err
+}
+
+const silentAssets = `-- name: SilentAssets :many
+SELECT id, display_name, last_scan_at FROM assets
+WHERE kind = 'host' AND last_scan_at < $1::timestamptz
+ORDER BY last_scan_at
+`
+
+type SilentAssetsRow struct {
+	ID          int64
+	DisplayName string
+	LastScanAt  *time.Time
+}
+
+func (q *Queries) SilentAssets(ctx context.Context, before time.Time) ([]SilentAssetsRow, error) {
+	rows, err := q.db.Query(ctx, silentAssets, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SilentAssetsRow
+	for rows.Next() {
+		var i SilentAssetsRow
+		if err := rows.Scan(&i.ID, &i.DisplayName, &i.LastScanAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const tagCounts = `-- name: TagCounts :many
 SELECT tag, count(*)::int AS assets FROM asset_tags GROUP BY tag ORDER BY tag
 `
@@ -3004,6 +3439,62 @@ func (q *Queries) UpsertControls(ctx context.Context, arg UpsertControlsParams) 
 	return err
 }
 
+const upsertDirectoryAsset = `-- name: UpsertDirectoryAsset :one
+
+WITH found AS (
+    UPDATE assets SET dir_source = $1, dir_dn = $2, dir_os = $3, dir_enabled = $4,
+                      dir_last_logon = $5, dir_seen_at = $6,
+                      os = CASE WHEN os = '' THEN $3 ELSE os END,
+                      domain = CASE WHEN domain = '' THEN $7 ELSE domain END
+    WHERE id = (SELECT x.id FROM assets x WHERE x.fqdn = $8 AND x.kind = 'host' ORDER BY x.id LIMIT 1)
+    RETURNING id
+), created AS (
+    INSERT INTO assets (kind, fqdn, display_name, os, domain, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at)
+    SELECT 'host', $8, $9, $3, $7, $1, $2, $3, $4, $5, $6
+    WHERE NOT EXISTS (SELECT 1 FROM found)
+    RETURNING id
+)
+SELECT id, false AS created FROM found
+UNION ALL
+SELECT id, true AS created FROM created
+`
+
+type UpsertDirectoryAssetParams struct {
+	Source    string
+	Dn        string
+	Os        string
+	Enabled   bool
+	LastLogon *time.Time
+	SeenAt    *time.Time
+	Domain    string
+	Fqdn      string
+	Name      string
+}
+
+type UpsertDirectoryAssetRow struct {
+	ID      int64
+	Created bool
+}
+
+// Inventory mode and alerts (milestone 6).
+// A machine from the directory: matched by FQDN, created when unknown. Returns the asset id and whether it is new.
+func (q *Queries) UpsertDirectoryAsset(ctx context.Context, arg UpsertDirectoryAssetParams) (UpsertDirectoryAssetRow, error) {
+	row := q.db.QueryRow(ctx, upsertDirectoryAsset,
+		arg.Source,
+		arg.Dn,
+		arg.Os,
+		arg.Enabled,
+		arg.LastLogon,
+		arg.SeenAt,
+		arg.Domain,
+		arg.Fqdn,
+		arg.Name,
+	)
+	var i UpsertDirectoryAssetRow
+	err := row.Scan(&i.ID, &i.Created)
+	return i, err
+}
+
 const upsertFleetDaily = `-- name: UpsertFleetDaily :exec
 INSERT INTO fleet_daily (day, assets, scanned_7d, avg_weighted_score, assets_with_critical, assets_with_high, fail_critical, fail_high, fail_medium, fail_low)
 SELECT $1::date, count(*), count(*) FILTER (WHERE a.last_scan_at >= now() - interval '7 days'), avg(s.weighted_score),
@@ -3149,6 +3640,30 @@ func (q *Queries) VulnerabilityAssets(ctx context.Context, vulnID string) ([]Vul
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const webhookSentKeys = `-- name: WebhookSentKeys :many
+SELECT key FROM webhook_sent WHERE webhook_id = $1
+`
+
+func (q *Queries) WebhookSentKeys(ctx context.Context, webhookID int64) ([]string, error) {
+	rows, err := q.db.Query(ctx, webhookSentKeys, webhookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

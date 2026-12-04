@@ -37,6 +37,12 @@ type Asset struct {
 	Bucket        string
 	RiskReason    string
 	PriorityAt    *time.Time
+	DirSource     string
+	DirDn         string
+	DirOs         string
+	DirEnabled    bool
+	DirLastLogon  *time.Time
+	DirSeenAt     *time.Time
 }
 
 type AssetApp struct {
@@ -295,4 +301,24 @@ type Vulnerability struct {
 	Description    string
 	Url            string
 	UpdatedAt      time.Time
+}
+
+type Webhook struct {
+	ID         int64
+	Name       string
+	Url        string
+	Kind       string
+	OnKev      bool
+	OnSilent   bool
+	SilentDays int32
+	CreatedBy  string
+	CreatedAt  time.Time
+	LastSentAt *time.Time
+	LastError  string
+}
+
+type WebhookSent struct {
+	WebhookID int64
+	Key       string
+	SentAt    time.Time
 }

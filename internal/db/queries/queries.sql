@@ -605,3 +605,103 @@ WHERE (sqlc.arg(q)::text = '' OR actor ILIKE '%' || sqlc.arg(q)::text || '%' OR 
   AND (sqlc.arg(before)::bigint = 0 OR id < sqlc.arg(before)::bigint)
 ORDER BY id DESC
 LIMIT sqlc.arg(lim);
+
+-- Inventory mode and alerts (milestone 6).
+
+-- name: UpsertDirectoryAsset :one
+-- A machine from the directory: matched by FQDN, created when unknown. Returns the asset id and whether it is new.
+WITH found AS (
+    UPDATE assets SET dir_source = @source, dir_dn = @dn, dir_os = @os, dir_enabled = @enabled,
+                      dir_last_logon = @last_logon, dir_seen_at = @seen_at,
+                      os = CASE WHEN os = '' THEN @os ELSE os END,
+                      domain = CASE WHEN domain = '' THEN @domain ELSE domain END
+    WHERE id = (SELECT x.id FROM assets x WHERE x.fqdn = @fqdn AND x.kind = 'host' ORDER BY x.id LIMIT 1)
+    RETURNING id
+), created AS (
+    INSERT INTO assets (kind, fqdn, display_name, os, domain, dir_source, dir_dn, dir_os, dir_enabled, dir_last_logon, dir_seen_at)
+    SELECT 'host', @fqdn, @name, @os, @domain, @source, @dn, @os, @enabled, @last_logon, @seen_at
+    WHERE NOT EXISTS (SELECT 1 FROM found)
+    RETURNING id
+)
+SELECT id, false AS created FROM found
+UNION ALL
+SELECT id, true AS created FROM created;
+
+-- name: InventoryCounts :one
+SELECT (count(*) FILTER (WHERE kind = 'host'))::int AS hosts,
+       (count(*) FILTER (WHERE kind = 'host' AND last_scan_at IS NULL))::int AS never_scanned,
+       (count(*) FILTER (WHERE kind = 'host' AND last_scan_at < sqlc.arg(silent_before)::timestamptz))::int AS silent,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source <> '' AND NOT dir_enabled))::int AS disabled,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source = '' AND last_scan_at IS NOT NULL))::int AS not_in_directory,
+       (count(*) FILTER (WHERE kind = 'host' AND dir_source <> '' AND dir_seen_at < sqlc.arg(gone_before)::timestamptz))::int AS gone,
+       (count(*) FILTER (WHERE kind = 'tenant'))::int AS tenants
+FROM assets;
+
+-- name: InventoryList :many
+-- view: never (never scanned), silent (no scan since silent_before), disabled (disabled in the directory),
+-- unlisted (scanned but not in the directory), gone (no longer listed by the directory).
+SELECT id, display_name, fqdn, os, dir_os, dir_source, dir_enabled, dir_last_logon, dir_seen_at, first_seen, last_scan_at
+FROM assets
+WHERE kind = 'host' AND CASE sqlc.arg(view)::text
+    WHEN 'never'    THEN last_scan_at IS NULL
+    WHEN 'silent'   THEN last_scan_at < sqlc.arg(silent_before)::timestamptz
+    WHEN 'disabled' THEN dir_source <> '' AND NOT dir_enabled
+    WHEN 'unlisted' THEN dir_source = '' AND last_scan_at IS NOT NULL
+    WHEN 'gone'     THEN dir_source <> '' AND dir_seen_at < sqlc.arg(gone_before)::timestamptz
+    ELSE true END
+ORDER BY last_scan_at NULLS FIRST, display_name
+LIMIT 5000;
+
+-- name: CreateWebhook :one
+INSERT INTO webhooks (name, url, kind, on_kev, on_silent, silent_days, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id;
+
+-- name: DeleteWebhook :exec
+DELETE FROM webhooks WHERE id = $1;
+
+-- name: ListWebhooks :many
+SELECT * FROM webhooks ORDER BY id;
+
+-- name: GetWebhook :one
+SELECT * FROM webhooks WHERE id = $1;
+
+-- name: SetWebhookResult :exec
+UPDATE webhooks SET last_sent_at = CASE WHEN sqlc.arg(error)::text = '' THEN now() ELSE last_sent_at END, last_error = sqlc.arg(error)::text
+WHERE id = sqlc.arg(id);
+
+-- name: KEVFindings :many
+-- Known exploited vulnerabilities on machines (exact matches), not covered by an active risk acceptance.
+SELECT av.asset_id, a.display_name, av.vuln_id, av.package, coalesce(v.kev_due, '0001-01-01'::date)::date AS kev_due, v.kev_ransomware
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id AND v.kev
+JOIN assets a ON a.id = av.asset_id
+WHERE av.confidence = 'exact'
+  AND NOT EXISTS (SELECT 1 FROM risk_acceptances ra
+                  WHERE ra.kind = 'vuln' AND ra.ref = av.vuln_id AND (ra.asset_id IS NULL OR ra.asset_id = av.asset_id)
+                    AND ra.revoked_at IS NULL AND ra.expires_on >= current_date)
+ORDER BY a.display_name, av.vuln_id;
+
+-- name: SilentAssets :many
+SELECT id, display_name, last_scan_at FROM assets
+WHERE kind = 'host' AND last_scan_at < sqlc.arg(before)::timestamptz
+ORDER BY last_scan_at;
+
+-- name: WebhookSentKeys :many
+SELECT key FROM webhook_sent WHERE webhook_id = $1;
+
+-- name: AddWebhookSent :exec
+INSERT INTO webhook_sent (webhook_id, key) SELECT $1, unnest(@keys::text[]) ON CONFLICT DO NOTHING;
+
+-- name: DeleteOldWebhookSent :exec
+DELETE FROM webhook_sent WHERE sent_at < $1;
+
+-- name: ListAssetsByKind :many
+SELECT a.id, a.kind, a.display_name, a.fqdn, a.os, a.family, a.platform, a.last_scan_at, a.dir_source,
+       s.score, s.weighted_score, s.fail_critical, s.fail_high, s.fail_medium, s.fail_low
+FROM assets a
+LEFT JOIN scans s ON s.id = a.last_scan_id
+WHERE (sqlc.arg(kind)::text = '' OR a.kind = sqlc.arg(kind)::text)
+  AND (sqlc.arg(q)::text = '' OR a.display_name ILIKE '%' || sqlc.arg(q)::text || '%' OR a.fqdn ILIKE '%' || sqlc.arg(q)::text || '%' OR a.os ILIKE '%' || sqlc.arg(q)::text || '%')
+ORDER BY coalesce(s.fail_critical, 0) DESC, coalesce(s.fail_high, 0) DESC, a.display_name;
+
+-- name: LatestDirectorySeen :one
+SELECT coalesce(max(dir_seen_at), '0001-01-01'::timestamptz)::timestamptz FROM assets WHERE dir_source <> '';
