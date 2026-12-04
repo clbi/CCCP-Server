@@ -43,6 +43,8 @@ func (h *Web) Register(mux *http.ServeMux) {
 	mux.Handle("GET /checks/{id}", auth.RequireUser(http.HandlerFunc(h.check)))
 	mux.Handle("GET /controls", auth.RequireUser(http.HandlerFunc(h.controls)))
 	mux.Handle("GET /controls/{id}", auth.RequireUser(http.HandlerFunc(h.control)))
+	mux.Handle("GET /vulnerabilities", auth.RequireUser(http.HandlerFunc(h.vulnerabilities)))
+	mux.Handle("GET /vulnerabilities/{id}", auth.RequireUser(http.HandlerFunc(h.vulnerability)))
 	mux.Handle("POST /assets/{id}/revoke-keys", auth.RequireAdmin(http.HandlerFunc(h.revokeKeys)))
 	mux.Handle("GET /audit", auth.RequireAdmin(http.HandlerFunc(h.audit)))
 }
@@ -100,6 +102,10 @@ func (h *Web) asset(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	if v.VulnCounts, err = q.AssetVulnCounts(ctx, id); err != nil {
+		h.fail(w, err)
+		return
+	}
 	if a.LastScanID != nil {
 		if s, err := q.GetScan(ctx, *a.LastScanID); err == nil {
 			v.Scan = &s
@@ -116,6 +122,9 @@ func (h *Web) asset(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
+	case "vulns":
+		v.ExactOnly = r.URL.Query().Get("exact") == "1"
+		v.Vulns, err = q.AssetVulnerabilities(ctx, db.AssetVulnerabilitiesParams{AssetID: id, ExactOnly: v.ExactOnly})
 	case "changes":
 		v.Changes, err = q.AssetChanges(ctx, db.AssetChangesParams{AssetID: id, Lim: 500})
 	case "history":

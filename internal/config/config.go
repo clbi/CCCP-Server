@@ -40,6 +40,13 @@ type Config struct {
 	// InventoryMode turns on the asset inventory features (directory import, "never scanned"). CCCP_INVENTORY.
 	InventoryMode bool
 
+	// Vulnerability data. The Grype database (about 1 GB) is kept in DataDir.
+	DataDir            string        // CCCP_DATA_DIR, default /var/lib/cccp
+	VulnOffline        bool          // CCCP_VULN_OFFLINE: never download, data comes from offline bundles
+	VulnUpdateInterval time.Duration // CCCP_VULN_UPDATE_INTERVAL, default 24h
+	MSRCMonths         int           // CCCP_MSRC_MONTHS, default 24: months of Windows updates to read
+	VulnMatchInterval  time.Duration // CCCP_VULN_MATCH_INTERVAL, default 10m
+
 	SecureCookies bool // true when BaseURL is https
 }
 
@@ -114,6 +121,27 @@ func Load(getenv func(string) string) (Config, error) {
 		RawRetention:  time.Duration(num("CCCP_RAW_RETENTION_DAYS", 30)) * 24 * time.Hour,
 
 		AggregateRetention: time.Duration(num("CCCP_AGGREGATE_RETENTION_DAYS", 1095)) * 24 * time.Hour,
+
+		DataDir:    get("CCCP_DATA_DIR", "/var/lib/cccp"),
+		MSRCMonths: num("CCCP_MSRC_MONTHS", 24),
+	}
+	dur := func(k, def string, min time.Duration) time.Duration {
+		d, err := time.ParseDuration(get(k, def))
+		if err != nil || d < min {
+			errs = append(errs, fmt.Errorf("%s: must be a duration of at least %s, like %s", k, min, def))
+			d, _ = time.ParseDuration(def)
+		}
+		return d
+	}
+	c.VulnUpdateInterval = dur("CCCP_VULN_UPDATE_INTERVAL", "24h", time.Hour)
+	c.VulnMatchInterval = dur("CCCP_VULN_MATCH_INTERVAL", "10m", time.Minute)
+	if b, err := strconv.ParseBool(get("CCCP_VULN_OFFLINE", "false")); err != nil {
+		errs = append(errs, fmt.Errorf("CCCP_VULN_OFFLINE: %q is not true or false", get("CCCP_VULN_OFFLINE", "")))
+	} else {
+		c.VulnOffline = b
+	}
+	if c.MSRCMonths < 1 {
+		c.MSRCMonths = 1
 	}
 	if d, err := time.ParseDuration(get("CCCP_IMPORT_INTERVAL", "5m")); err != nil || d < 10*time.Second {
 		errs = append(errs, fmt.Errorf("CCCP_IMPORT_INTERVAL: must be a duration of at least 10s, like 5m"))

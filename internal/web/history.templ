@@ -35,6 +35,8 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 			@tile("Machines with high failures", fmt.Sprint(v.Now.AssetsWithHigh), sevClass("High", v.Now.AssetsWithHigh))
 			@tile("New failures, 7 days", fmt.Sprint(v.Changes.NewFailures), "")
 			@tile("Fixed, 7 days", fmt.Sprint(v.Changes.Fixed), "")
+			@tileLink("Machines with known exploited CVEs", fmt.Sprint(v.Vulns.AssetsWithKev), sevClass("Critical", v.Vulns.AssetsWithKev), "/vulnerabilities?kev=1")
+			@tileLink("Machines with critical CVEs", fmt.Sprint(v.Vulns.AssetsWithCritical), sevClass("High", v.Vulns.AssetsWithCritical), "/vulnerabilities")
 		</section>
 		<div class="grid2">
 			<section class="card">

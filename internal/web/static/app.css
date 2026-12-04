@@ -88,3 +88,11 @@ h2 a.small { font-weight: normal; margin-left: 8px; }
 .delta.better, .change.better { color: var(--ok); }
 .has-fail { font-weight: 700; }
 .trend { margin-bottom: 8px; }
+.badge { font-size: .7rem; font-weight: 700; border-radius: 4px; padding: 1px 5px; margin-left: 6px; vertical-align: middle; text-transform: uppercase; letter-spacing: .03em; }
+.badge.kev { background: var(--crit); color: var(--card); }
+.badge.kev.overdue { outline: 2px solid var(--crit); outline-offset: 1px; }
+.clip { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-gap { margin-top: 16px; }
+.pad { padding: 12px; margin: 0; }
+.feeds { margin-top: 16px; }
+.feeds p { margin: 4px 0; }

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/clbi/CCCP-Server/internal/fileimport"
 	"github.com/clbi/CCCP-Server/internal/ingest"
 	"github.com/clbi/CCCP-Server/internal/jobs"
+	"github.com/clbi/CCCP-Server/internal/vuln"
 	"github.com/clbi/CCCP-Server/internal/web"
 )
 
@@ -25,6 +27,7 @@ type Server struct {
 	Log     *slog.Logger
 	Auth    *auth.Auth
 	Store   *ingest.Store
+	Grype   *vuln.Grype
 	Handler http.Handler
 }
 
@@ -34,7 +37,14 @@ func New(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.L
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{Cfg: cfg, Pool: pool, Log: log, Auth: a, Store: &ingest.Store{Pool: pool}}
+	s := &Server{Cfg: cfg, Pool: pool, Log: log, Auth: a, Store: &ingest.Store{Pool: pool}, Grype: &vuln.Grype{Dir: cfg.DataDir}}
+	if err := s.Grype.Load(); errors.Is(err, vuln.ErrNoDatabase) {
+		if cfg.VulnOffline {
+			log.Warn("no vulnerability database yet: import an offline bundle with \"cccp-server vuln-bundle import\"")
+		}
+	} else if err != nil {
+		log.Error("vulnerability database could not be opened; it is downloaded again on the next update", "err", err)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +76,16 @@ func (s *Server) StartJobs(ctx context.Context) {
 	}, {
 		Name: "history", LockID: 7303, Interval: 15 * time.Minute,
 		Run: (&jobs.History{Pool: s.Pool, Log: s.Log, Retention: s.Cfg.AggregateRetention}).Run,
+	}, {
+		Name: "vuln-match", LockID: 7305, Interval: s.Cfg.VulnMatchInterval,
+		Run: (&jobs.VulnMatch{Pool: s.Pool, Log: s.Log, Grype: s.Grype, Reload: s.Grype.ReloadIfChanged}).Run,
 	}}
+	if !s.Cfg.VulnOffline {
+		feeds := &jobs.VulnFeeds{
+			Pool: s.Pool, Log: s.Log, Grype: s.Grype, HTTP: &http.Client{Timeout: 10 * time.Minute}, MSRCMonths: s.Cfg.MSRCMonths,
+		}
+		list = append(list, jobs.Job{Name: "vuln-feeds", LockID: 7304, Interval: s.Cfg.VulnUpdateInterval, Run: feeds.Run})
+	}
 	if s.Cfg.ImportDir != "" {
 		im := &fileimport.Importer{Dir: s.Cfg.ImportDir, Pool: s.Pool, Store: s.Store, Log: s.Log, MaxSize: s.Cfg.MaxUploadBytes, MinAge: 30 * time.Second}
 		list = append(list, jobs.Job{Name: "file-import", LockID: 7302, Interval: s.Cfg.ImportInterval, Run: im.Run})

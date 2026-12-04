@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addAudit = `-- name: AddAudit :exec
@@ -123,6 +125,149 @@ func (q *Queries) AssetTrend(ctx context.Context, arg AssetTrendParams) ([]Asset
 			&i.FailHigh,
 			&i.FailMedium,
 			&i.FailLow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const assetVulnCounts = `-- name: AssetVulnCounts :one
+SELECT (count(DISTINCT av.vuln_id))::int AS total,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.kev))::int AS kev,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.cvss >= 9 OR (v.cvss IS NULL AND v.severity = 'Critical')))::int AS critical,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE av.confidence = 'uncertain'))::int AS uncertain
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.asset_id = $1
+`
+
+type AssetVulnCountsRow struct {
+	Total     int32
+	Kev       int32
+	Critical  int32
+	Uncertain int32
+}
+
+func (q *Queries) AssetVulnCounts(ctx context.Context, assetID int64) (AssetVulnCountsRow, error) {
+	row := q.db.QueryRow(ctx, assetVulnCounts, assetID)
+	var i AssetVulnCountsRow
+	err := row.Scan(
+		&i.Total,
+		&i.Kev,
+		&i.Critical,
+		&i.Uncertain,
+	)
+	return i, err
+}
+
+const assetVulnerabilities = `-- name: AssetVulnerabilities :many
+SELECT av.vuln_id, av.package, av.version, av.fixed_in, av.source, av.confidence, av.matched_by, av.first_seen,
+       v.severity, v.cvss, v.epss, v.kev, v.kev_due, v.kev_ransomware
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.asset_id = $1 AND (NOT $2::bool OR av.confidence = 'exact')
+ORDER BY v.kev DESC, coalesce(v.cvss, 0) DESC, coalesce(v.epss, 0) DESC, av.vuln_id, av.package
+`
+
+type AssetVulnerabilitiesParams struct {
+	AssetID   int64
+	ExactOnly bool
+}
+
+type AssetVulnerabilitiesRow struct {
+	VulnID        string
+	Package       string
+	Version       string
+	FixedIn       string
+	Source        string
+	Confidence    string
+	MatchedBy     string
+	FirstSeen     time.Time
+	Severity      string
+	Cvss          *float64
+	Epss          *float64
+	Kev           bool
+	KevDue        pgtype.Date
+	KevRansomware bool
+}
+
+func (q *Queries) AssetVulnerabilities(ctx context.Context, arg AssetVulnerabilitiesParams) ([]AssetVulnerabilitiesRow, error) {
+	rows, err := q.db.Query(ctx, assetVulnerabilities, arg.AssetID, arg.ExactOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetVulnerabilitiesRow
+	for rows.Next() {
+		var i AssetVulnerabilitiesRow
+		if err := rows.Scan(
+			&i.VulnID,
+			&i.Package,
+			&i.Version,
+			&i.FixedIn,
+			&i.Source,
+			&i.Confidence,
+			&i.MatchedBy,
+			&i.FirstSeen,
+			&i.Severity,
+			&i.Cvss,
+			&i.Epss,
+			&i.Kev,
+			&i.KevDue,
+			&i.KevRansomware,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const assetsForVulnMatch = `-- name: AssetsForVulnMatch :many
+
+SELECT a.id, a.kind, a.family, a.os, a.os_build, a.vuln_match_key,
+       coalesce((SELECT max(s.id) FROM sboms s WHERE s.asset_id = a.id), 0)::bigint AS sbom_id
+FROM assets a
+ORDER BY a.id
+`
+
+type AssetsForVulnMatchRow struct {
+	ID           int64
+	Kind         string
+	Family       string
+	Os           string
+	OsBuild      string
+	VulnMatchKey string
+	SbomID       int64
+}
+
+// Vulnerabilities (milestone 4).
+// Every asset with what its findings depend on: the latest SBOM and, for Windows, the build.
+func (q *Queries) AssetsForVulnMatch(ctx context.Context) ([]AssetsForVulnMatchRow, error) {
+	rows, err := q.db.Query(ctx, assetsForVulnMatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AssetsForVulnMatchRow
+	for rows.Next() {
+		var i AssetsForVulnMatchRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Family,
+			&i.Os,
+			&i.OsBuild,
+			&i.VulnMatchKey,
+			&i.SbomID,
 		); err != nil {
 			return nil, err
 		}
@@ -447,10 +592,21 @@ func (q *Queries) ControlsNow(ctx context.Context, compareDay time.Time) ([]Cont
 	return items, nil
 }
 
+const countMSRCFixes = `-- name: CountMSRCFixes :one
+SELECT count(*)::int FROM msrc_fixes
+`
+
+func (q *Queries) CountMSRCFixes(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countMSRCFixes)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createAsset = `-- name: CreateAsset :one
 INSERT INTO assets (kind, machine_id, fqdn, display_name)
 VALUES ($1, $2, $3, $4)
-RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at
+RETURNING id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at
 `
 
 type CreateAssetParams struct {
@@ -485,6 +641,8 @@ func (q *Queries) CreateAsset(ctx context.Context, arg CreateAssetParams) (Asset
 		&i.LastScanAt,
 		&i.LastScanID,
 		&i.UpdatedAt,
+		&i.VulnMatchKey,
+		&i.VulnMatchedAt,
 	)
 	return i, err
 }
@@ -656,6 +814,15 @@ func (q *Queries) DeleteAssetResults(ctx context.Context, assetID int64) error {
 	return err
 }
 
+const deleteAssetVulns = `-- name: DeleteAssetVulns :exec
+DELETE FROM asset_vulns WHERE asset_id = $1
+`
+
+func (q *Queries) DeleteAssetVulns(ctx context.Context, assetID int64) error {
+	_, err := q.db.Exec(ctx, deleteAssetVulns, assetID)
+	return err
+}
+
 const deleteCheckDaily = `-- name: DeleteCheckDaily :exec
 DELETE FROM check_daily WHERE day = $1::date
 `
@@ -680,6 +847,15 @@ DELETE FROM sessions WHERE expires_at <= now()
 
 func (q *Queries) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, deleteExpiredSessions)
+	return err
+}
+
+const deleteMSRCFixes = `-- name: DeleteMSRCFixes :exec
+DELETE FROM msrc_fixes
+`
+
+func (q *Queries) DeleteMSRCFixes(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, deleteMSRCFixes)
 	return err
 }
 
@@ -714,6 +890,18 @@ DELETE FROM sessions WHERE token_hash = $1
 func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	_, err := q.db.Exec(ctx, deleteSession, tokenHash)
 	return err
+}
+
+const deleteUnusedVulnerabilities = `-- name: DeleteUnusedVulnerabilities :execrows
+DELETE FROM vulnerabilities v WHERE NOT EXISTS (SELECT 1 FROM asset_vulns a WHERE a.vuln_id = v.id)
+`
+
+func (q *Queries) DeleteUnusedVulnerabilities(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnusedVulnerabilities)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const fleetNow = `-- name: FleetNow :one
@@ -794,8 +982,37 @@ func (q *Queries) FleetTrend(ctx context.Context, since time.Time) ([]FleetDaily
 	return items, nil
 }
 
+const fleetVulnCounts = `-- name: FleetVulnCounts :one
+SELECT (count(DISTINCT av.vuln_id))::int AS vulns,
+       (count(DISTINCT av.vuln_id) FILTER (WHERE v.kev))::int AS kev_vulns,
+       (count(DISTINCT av.asset_id) FILTER (WHERE v.kev))::int AS assets_with_kev,
+       (count(DISTINCT av.asset_id) FILTER (WHERE v.cvss >= 9 OR (v.cvss IS NULL AND v.severity = 'Critical')))::int AS assets_with_critical
+FROM asset_vulns av
+JOIN vulnerabilities v ON v.id = av.vuln_id
+WHERE av.confidence = 'exact'
+`
+
+type FleetVulnCountsRow struct {
+	Vulns              int32
+	KevVulns           int32
+	AssetsWithKev      int32
+	AssetsWithCritical int32
+}
+
+func (q *Queries) FleetVulnCounts(ctx context.Context) (FleetVulnCountsRow, error) {
+	row := q.db.QueryRow(ctx, fleetVulnCounts)
+	var i FleetVulnCountsRow
+	err := row.Scan(
+		&i.Vulns,
+		&i.KevVulns,
+		&i.AssetsWithKev,
+		&i.AssetsWithCritical,
+	)
+	return i, err
+}
+
 const getAsset = `-- name: GetAsset :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at FROM assets WHERE id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE id = $1
 `
 
 func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
@@ -818,12 +1035,14 @@ func (q *Queries) GetAsset(ctx context.Context, id int64) (Asset, error) {
 		&i.LastScanAt,
 		&i.LastScanID,
 		&i.UpdatedAt,
+		&i.VulnMatchKey,
+		&i.VulnMatchedAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDN = `-- name: GetAssetByFQDN :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE fqdn = $1 ORDER BY last_scan_at DESC NULLS LAST, id DESC LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error) {
@@ -846,12 +1065,14 @@ func (q *Queries) GetAssetByFQDN(ctx context.Context, fqdn string) (Asset, error
 		&i.LastScanAt,
 		&i.LastScanID,
 		&i.UpdatedAt,
+		&i.VulnMatchKey,
+		&i.VulnMatchedAt,
 	)
 	return i, err
 }
 
 const getAssetByFQDNWithoutMachineID = `-- name: GetAssetByFQDNWithoutMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE fqdn = $1 AND machine_id IS NULL ORDER BY id LIMIT 1
 `
 
 func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn string) (Asset, error) {
@@ -874,12 +1095,14 @@ func (q *Queries) GetAssetByFQDNWithoutMachineID(ctx context.Context, fqdn strin
 		&i.LastScanAt,
 		&i.LastScanID,
 		&i.UpdatedAt,
+		&i.VulnMatchKey,
+		&i.VulnMatchedAt,
 	)
 	return i, err
 }
 
 const getAssetByMachineID = `-- name: GetAssetByMachineID :one
-SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at FROM assets WHERE machine_id = $1
+SELECT id, kind, machine_id, fqdn, display_name, os, os_version, os_build, family, platform, architecture, domain, first_seen, last_scan_at, last_scan_id, updated_at, vuln_match_key, vuln_matched_at FROM assets WHERE machine_id = $1
 `
 
 func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (Asset, error) {
@@ -902,6 +1125,8 @@ func (q *Queries) GetAssetByMachineID(ctx context.Context, machineID *string) (A
 		&i.LastScanAt,
 		&i.LastScanID,
 		&i.UpdatedAt,
+		&i.VulnMatchKey,
+		&i.VulnMatchedAt,
 	)
 	return i, err
 }
@@ -926,6 +1151,42 @@ func (q *Queries) GetAssetResultStatuses(ctx context.Context, assetID int64) ([]
 	for rows.Next() {
 		var i GetAssetResultStatusesRow
 		if err := rows.Scan(&i.CheckID, &i.Status, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAssetVulnFirstSeen = `-- name: GetAssetVulnFirstSeen :many
+SELECT vuln_id, package, version, first_seen FROM asset_vulns WHERE asset_id = $1
+`
+
+type GetAssetVulnFirstSeenRow struct {
+	VulnID    string
+	Package   string
+	Version   string
+	FirstSeen time.Time
+}
+
+func (q *Queries) GetAssetVulnFirstSeen(ctx context.Context, assetID int64) ([]GetAssetVulnFirstSeenRow, error) {
+	rows, err := q.db.Query(ctx, getAssetVulnFirstSeen, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetAssetVulnFirstSeenRow
+	for rows.Next() {
+		var i GetAssetVulnFirstSeenRow
+		if err := rows.Scan(
+			&i.VulnID,
+			&i.Package,
+			&i.Version,
+			&i.FirstSeen,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -994,6 +1255,17 @@ func (q *Queries) GetHostKey(ctx context.Context, keyHash []byte) (HostKey, erro
 		&i.RevokedAt,
 	)
 	return i, err
+}
+
+const getSBOMRaw = `-- name: GetSBOMRaw :one
+SELECT raw_gz FROM sboms WHERE id = $1
+`
+
+func (q *Queries) GetSBOMRaw(ctx context.Context, id int64) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getSBOMRaw, id)
+	var raw_gz []byte
+	err := row.Scan(&raw_gz)
+	return raw_gz, err
 }
 
 const getScan = `-- name: GetScan :one
@@ -1087,6 +1359,30 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (Session, er
 	return i, err
 }
 
+const getVulnerability = `-- name: GetVulnerability :one
+SELECT id, severity, cvss, epss, epss_percentile, kev, kev_added, kev_due, kev_ransomware, description, url, updated_at FROM vulnerabilities WHERE id = $1
+`
+
+func (q *Queries) GetVulnerability(ctx context.Context, id string) (Vulnerability, error) {
+	row := q.db.QueryRow(ctx, getVulnerability, id)
+	var i Vulnerability
+	err := row.Scan(
+		&i.ID,
+		&i.Severity,
+		&i.Cvss,
+		&i.Epss,
+		&i.EpssPercentile,
+		&i.Kev,
+		&i.KevAdded,
+		&i.KevDue,
+		&i.KevRansomware,
+		&i.Description,
+		&i.Url,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const importedFileSeen = `-- name: ImportedFileSeen :one
 SELECT EXISTS (SELECT 1 FROM imported_files WHERE path = $1 AND size = $2 AND mod_time = $3)
 `
@@ -1124,6 +1420,18 @@ type InsertAssetResultsParams struct {
 	Since    time.Time
 }
 
+type InsertAssetVulnsParams struct {
+	AssetID    int64
+	VulnID     string
+	Package    string
+	Version    string
+	FixedIn    string
+	Source     string
+	Confidence string
+	MatchedBy  string
+	FirstSeen  time.Time
+}
+
 const insertCheckDaily = `-- name: InsertCheckDaily :exec
 INSERT INTO check_daily (day, check_id, pass, fail, error)
 SELECT $1::date, check_id, count(*) FILTER (WHERE status = 'Pass'), count(*) FILTER (WHERE status = 'Fail'), count(*) FILTER (WHERE status = 'Error')
@@ -1153,6 +1461,17 @@ GROUP BY ac.control_id
 func (q *Queries) InsertControlDaily(ctx context.Context, day time.Time) error {
 	_, err := q.db.Exec(ctx, insertControlDaily, day)
 	return err
+}
+
+type InsertMSRCFixesParams struct {
+	Cve           string
+	Build         int32
+	FixedRevision int32
+	Kb            string
+	Severity      string
+	Cvss          *float64
+	Title         string
+	Month         string
 }
 
 type InsertResultChangesParams struct {
@@ -1574,6 +1893,157 @@ func (q *Queries) ListScansForAsset(ctx context.Context, arg ListScansForAssetPa
 	return items, nil
 }
 
+const listVulnFeeds = `-- name: ListVulnFeeds :many
+SELECT name, version, built_at, updated_at, error FROM vuln_feeds ORDER BY name
+`
+
+func (q *Queries) ListVulnFeeds(ctx context.Context) ([]VulnFeed, error) {
+	rows, err := q.db.Query(ctx, listVulnFeeds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VulnFeed
+	for rows.Next() {
+		var i VulnFeed
+		if err := rows.Scan(
+			&i.Name,
+			&i.Version,
+			&i.BuiltAt,
+			&i.UpdatedAt,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVulnerabilities = `-- name: ListVulnerabilities :many
+SELECT v.id, v.severity, v.cvss, v.epss, v.kev, v.kev_due, v.kev_ransomware, v.description,
+       count(DISTINCT av.asset_id)::int AS assets,
+       string_agg(DISTINCT av.package, ', ')::text AS packages,
+       bool_and(av.confidence = 'uncertain') AS uncertain
+FROM vulnerabilities v
+JOIN asset_vulns av ON av.vuln_id = v.id
+WHERE ($1::text = '' OR v.id ILIKE '%' || $1::text || '%' OR av.package ILIKE '%' || $1::text || '%')
+  AND (NOT $2::bool OR v.kev)
+  AND (NOT $3::bool OR av.confidence = 'exact')
+GROUP BY v.id
+ORDER BY v.kev DESC, coalesce(v.cvss, 0) DESC, coalesce(v.epss, 0) DESC, v.id
+LIMIT $4
+`
+
+type ListVulnerabilitiesParams struct {
+	Q         string
+	KevOnly   bool
+	ExactOnly bool
+	Lim       int32
+}
+
+type ListVulnerabilitiesRow struct {
+	ID            string
+	Severity      string
+	Cvss          *float64
+	Epss          *float64
+	Kev           bool
+	KevDue        pgtype.Date
+	KevRansomware bool
+	Description   string
+	Assets        int32
+	Packages      string
+	Uncertain     bool
+}
+
+// Vulnerabilities on at least one asset, known exploited first.
+func (q *Queries) ListVulnerabilities(ctx context.Context, arg ListVulnerabilitiesParams) ([]ListVulnerabilitiesRow, error) {
+	rows, err := q.db.Query(ctx, listVulnerabilities,
+		arg.Q,
+		arg.KevOnly,
+		arg.ExactOnly,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnerabilitiesRow
+	for rows.Next() {
+		var i ListVulnerabilitiesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Severity,
+			&i.Cvss,
+			&i.Epss,
+			&i.Kev,
+			&i.KevDue,
+			&i.KevRansomware,
+			&i.Description,
+			&i.Assets,
+			&i.Packages,
+			&i.Uncertain,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const mSRCFixesForBuild = `-- name: MSRCFixesForBuild :many
+SELECT cve, fixed_revision, kb, severity, cvss, title FROM msrc_fixes
+WHERE build = $1 AND fixed_revision > $2
+ORDER BY cve
+`
+
+type MSRCFixesForBuildParams struct {
+	Build         int32
+	FixedRevision int32
+}
+
+type MSRCFixesForBuildRow struct {
+	Cve           string
+	FixedRevision int32
+	Kb            string
+	Severity      string
+	Cvss          *float64
+	Title         string
+}
+
+func (q *Queries) MSRCFixesForBuild(ctx context.Context, arg MSRCFixesForBuildParams) ([]MSRCFixesForBuildRow, error) {
+	rows, err := q.db.Query(ctx, mSRCFixesForBuild, arg.Build, arg.FixedRevision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MSRCFixesForBuildRow
+	for rows.Next() {
+		var i MSRCFixesForBuildRow
+		if err := rows.Scan(
+			&i.Cve,
+			&i.FixedRevision,
+			&i.Kb,
+			&i.Severity,
+			&i.Cvss,
+			&i.Title,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markImportedFile = `-- name: MarkImportedFile :exec
 INSERT INTO imported_files (path, size, mod_time, error) VALUES ($1, $2, $3, $4)
 ON CONFLICT (path, size, mod_time) DO UPDATE SET imported_at = now(), error = excluded.error
@@ -1744,6 +2214,20 @@ type SetAssetMachineIDParams struct {
 
 func (q *Queries) SetAssetMachineID(ctx context.Context, arg SetAssetMachineIDParams) error {
 	_, err := q.db.Exec(ctx, setAssetMachineID, arg.ID, arg.MachineID)
+	return err
+}
+
+const setAssetVulnMatch = `-- name: SetAssetVulnMatch :exec
+UPDATE assets SET vuln_match_key = $2, vuln_matched_at = now() WHERE id = $1
+`
+
+type SetAssetVulnMatchParams struct {
+	ID           int64
+	VulnMatchKey string
+}
+
+func (q *Queries) SetAssetVulnMatch(ctx context.Context, arg SetAssetVulnMatchParams) error {
+	_, err := q.db.Exec(ctx, setAssetVulnMatch, arg.ID, arg.VulnMatchKey)
 	return err
 }
 
@@ -1951,4 +2435,138 @@ ON CONFLICT (day) DO UPDATE SET
 func (q *Queries) UpsertFleetDaily(ctx context.Context, day time.Time) error {
 	_, err := q.db.Exec(ctx, upsertFleetDaily, day)
 	return err
+}
+
+const upsertVulnFeed = `-- name: UpsertVulnFeed :exec
+INSERT INTO vuln_feeds (name, version, built_at, updated_at, error) VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (name) DO UPDATE SET
+    version = CASE WHEN excluded.error = '' THEN excluded.version ELSE vuln_feeds.version END,
+    built_at = CASE WHEN excluded.error = '' THEN excluded.built_at ELSE vuln_feeds.built_at END,
+    updated_at = CASE WHEN excluded.error = '' THEN excluded.updated_at ELSE vuln_feeds.updated_at END,
+    error = excluded.error
+`
+
+type UpsertVulnFeedParams struct {
+	Name      string
+	Version   string
+	BuiltAt   *time.Time
+	UpdatedAt *time.Time
+	Error     string
+}
+
+func (q *Queries) UpsertVulnFeed(ctx context.Context, arg UpsertVulnFeedParams) error {
+	_, err := q.db.Exec(ctx, upsertVulnFeed,
+		arg.Name,
+		arg.Version,
+		arg.BuiltAt,
+		arg.UpdatedAt,
+		arg.Error,
+	)
+	return err
+}
+
+const upsertVulnerabilities = `-- name: UpsertVulnerabilities :exec
+INSERT INTO vulnerabilities (id, severity, cvss, epss, epss_percentile, kev, kev_added, kev_due, kev_ransomware, description, url, updated_at)
+SELECT t.id, t.severity, nullif(t.cvss, -1), nullif(t.epss, -1), nullif(t.epss_pct, -1), t.kev,
+       nullif(t.kev_added, '')::date, nullif(t.kev_due, '')::date, t.kev_ransomware, t.description, t.url, now()
+FROM (SELECT unnest($1::text[]) AS id,
+             unnest($2::text[]) AS severity,
+             unnest($3::float8[]) AS cvss,
+             unnest($4::float8[]) AS epss,
+             unnest($5::float8[]) AS epss_pct,
+             unnest($6::bool[]) AS kev,
+             unnest($7::text[]) AS kev_added,
+             unnest($8::text[]) AS kev_due,
+             unnest($9::bool[]) AS kev_ransomware,
+             unnest($10::text[]) AS description,
+             unnest($11::text[]) AS url) AS t
+ON CONFLICT (id) DO UPDATE SET
+    severity = excluded.severity, cvss = excluded.cvss, epss = excluded.epss, epss_percentile = excluded.epss_percentile,
+    kev = excluded.kev, kev_added = excluded.kev_added, kev_due = excluded.kev_due, kev_ransomware = excluded.kev_ransomware,
+    description = excluded.description, url = excluded.url, updated_at = now()
+`
+
+type UpsertVulnerabilitiesParams struct {
+	Ids            []string
+	Severities     []string
+	Cvss           []float64
+	Epss           []float64
+	EpssPcts       []float64
+	Kevs           []bool
+	KevAddeds      []string
+	KevDues        []string
+	KevRansomwares []bool
+	Descriptions   []string
+	Urls           []string
+}
+
+func (q *Queries) UpsertVulnerabilities(ctx context.Context, arg UpsertVulnerabilitiesParams) error {
+	_, err := q.db.Exec(ctx, upsertVulnerabilities,
+		arg.Ids,
+		arg.Severities,
+		arg.Cvss,
+		arg.Epss,
+		arg.EpssPcts,
+		arg.Kevs,
+		arg.KevAddeds,
+		arg.KevDues,
+		arg.KevRansomwares,
+		arg.Descriptions,
+		arg.Urls,
+	)
+	return err
+}
+
+const vulnerabilityAssets = `-- name: VulnerabilityAssets :many
+SELECT av.asset_id, a.display_name, a.fqdn, a.os, av.package, av.version, av.fixed_in, av.source, av.confidence, av.matched_by, av.first_seen
+FROM asset_vulns av
+JOIN assets a ON a.id = av.asset_id
+WHERE av.vuln_id = $1
+ORDER BY a.display_name, av.package
+`
+
+type VulnerabilityAssetsRow struct {
+	AssetID     int64
+	DisplayName string
+	Fqdn        string
+	Os          string
+	Package     string
+	Version     string
+	FixedIn     string
+	Source      string
+	Confidence  string
+	MatchedBy   string
+	FirstSeen   time.Time
+}
+
+func (q *Queries) VulnerabilityAssets(ctx context.Context, vulnID string) ([]VulnerabilityAssetsRow, error) {
+	rows, err := q.db.Query(ctx, vulnerabilityAssets, vulnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VulnerabilityAssetsRow
+	for rows.Next() {
+		var i VulnerabilityAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.DisplayName,
+			&i.Fqdn,
+			&i.Os,
+			&i.Package,
+			&i.Version,
+			&i.FixedIn,
+			&i.Source,
+			&i.Confidence,
+			&i.MatchedBy,
+			&i.FirstSeen,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

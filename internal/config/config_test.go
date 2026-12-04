@@ -17,18 +17,23 @@ func TestDefaults(t *testing.T) {
 		c.ImportInterval != 5*time.Minute || c.MaxUploadBytes != 64<<20 || c.OIDC.RoleClaim != "groups" || c.SecureCookies {
 		t.Fatalf("defaults: %+v", c)
 	}
+	if c.DataDir != "/var/lib/cccp" || c.VulnOffline || c.VulnUpdateInterval != 24*time.Hour || c.VulnMatchInterval != 10*time.Minute || c.MSRCMonths != 24 {
+		t.Fatalf("vulnerability defaults: %+v", c)
+	}
 }
 
 func TestValidation(t *testing.T) {
 	_, err := Load(env(map[string]string{
-		"CCCP_ENROLLMENT_TOKEN": "short",
-		"CCCP_OIDC_ISSUER":      "https://login.example.com",
-		"CCCP_RETENTION_DAYS":   "many",
+		"CCCP_ENROLLMENT_TOKEN":     "short",
+		"CCCP_OIDC_ISSUER":          "https://login.example.com",
+		"CCCP_RETENTION_DAYS":       "many",
+		"CCCP_VULN_OFFLINE":         "sometimes",
+		"CCCP_VULN_UPDATE_INTERVAL": "5m",
 	}))
 	if err == nil {
 		t.Fatal("want errors")
 	}
-	for _, want := range []string{"CCCP_DATABASE_URL", "CCCP_ENROLLMENT_TOKEN", "CCCP_OIDC_CLIENT_ID", "CCCP_OIDC_ADMIN_VALUES", "CCCP_RETENTION_DAYS"} {
+	for _, want := range []string{"CCCP_DATABASE_URL", "CCCP_ENROLLMENT_TOKEN", "CCCP_OIDC_CLIENT_ID", "CCCP_OIDC_ADMIN_VALUES", "CCCP_RETENTION_DAYS", "CCCP_VULN_OFFLINE", "CCCP_VULN_UPDATE_INTERVAL"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error should mention %s: %v", want, err)
 		}

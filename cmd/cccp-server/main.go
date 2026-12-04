@@ -4,6 +4,8 @@
 //	cccp-server migrate      apply database migrations and exit
 //	cccp-server healthcheck  exit 0 when the local server answers /healthz (for container health checks)
 //	cccp-server version      print the version
+//	cccp-server vuln-bundle create <file>   download the vulnerability data into an offline bundle
+//	cccp-server vuln-bundle import <file>   import an offline bundle (isolated networks)
 package main
 
 import (
@@ -42,8 +44,10 @@ func main() {
 		err = healthcheck()
 	case "version", "--version", "-v":
 		fmt.Println(version)
+	case "vuln-bundle":
+		err = vulnBundle(os.Args[2:])
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q (serve, migrate, healthcheck, version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown command %q (serve, migrate, healthcheck, version, vuln-bundle)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {

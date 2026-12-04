@@ -1,0 +1,41 @@
+{
+  "DocumentTracking": {"Identification": {"ID": {"Value": "2026-Nov"}}},
+  "ProductTree": {"FullProductName": [
+    {"ProductID": "12001", "Value": "Windows 10 Version 22H2 for x64-based Systems"},
+    {"ProductID": "12002", "Value": "Windows 11 Version 23H2 for x64-based Systems"},
+    {"ProductID": "12003", "Value": "Windows Server 2025 (Server Core installation)"},
+    {"ProductID": "12004", "Value": "Windows Server 2025 Datacenter: Azure Edition (Hotpatch)"},
+    {"ProductID": "13001", "Value": "Microsoft Office LTSC 2024"}
+  ]},
+  "Vulnerability": [
+    {
+      "CVE": "CVE-2026-40001",
+      "Title": {"Value": "Windows Kernel Elevation of Privilege Vulnerability"},
+      "Threats": [
+        {"Type": 3, "Description": {"Value": "Important"}, "ProductID": ["12001", "12002"]},
+        {"Type": 3, "Description": {"Value": "Critical"}, "ProductID": ["12003"]},
+        {"Type": 1, "Description": {"Value": "Elevation of Privilege"}, "ProductID": ["12001"]}
+      ],
+      "CVSSScoreSets": [{"BaseScore": 7.8, "ProductID": ["12001", "12002", "12003"]}],
+      "Remediations": [
+        {"Type": 2, "Description": {"Value": "5070001"}, "FixedBuild": "10.0.19045.6216", "ProductID": ["12001"]},
+        {"Type": 2, "Description": {"Value": "5070002"}, "FixedBuild": "10.0.22631.6060", "ProductID": ["12002"]},
+        {"Type": 2, "Description": {"Value": "5070003"}, "FixedBuild": "10.0.26100.7171", "ProductID": ["12003"]},
+        {"Type": 2, "Description": {"Value": "5070009"}, "FixedBuild": "10.0.26100.7172", "ProductID": ["12004"]},
+        {"Type": 5, "Description": {"Value": "Security Update"}, "ProductID": ["12001"]}
+      ]
+    },
+    {
+      "CVE": "CVE-2026-40002",
+      "Title": {"Value": "Microsoft Office Remote Code Execution Vulnerability"},
+      "Threats": [{"Type": 3, "Description": {"Value": "Critical"}, "ProductID": ["13001"]}],
+      "CVSSScoreSets": [{"BaseScore": 8.8, "ProductID": ["13001"]}],
+      "Remediations": [{"Type": 2, "Description": {"Value": "5002700"}, "FixedBuild": "16.0.17932.20500", "ProductID": ["13001"]}]
+    },
+    {
+      "CVE": "ADV990001",
+      "Title": {"Value": "Latest Servicing Stack Updates"},
+      "Remediations": [{"Type": 2, "Description": {"Value": "5070010"}, "FixedBuild": "10.0.19045.6200", "ProductID": ["12001"]}]
+    }
+  ]
+}

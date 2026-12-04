@@ -55,7 +55,7 @@ scans. It:
    file share import, retention, asset list and asset page. *(done)*
 2. **Client** (other repository) – stable machine id, `upload` command and enrollment, SBOM upload. *(done)*
 3. **History and dashboards** – trends per machine, check and ISO control; daily aggregates. *(done)*
-4. **SBOM and CVE** – Grype, MSRC, KEV/EPSS, offline bundle.
+4. **SBOM and CVE** – Grype, MSRC, KEV/EPSS, offline bundle. *(done)*
 5. **Priority** – tags, criticality, exposure, buckets, risk acceptance, audit log UI, Ansible export.
 6. **Inventory mode and alerts** – AD import, never-scanned list, webhooks (Slack/Mattermost).
 

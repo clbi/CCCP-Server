@@ -1,0 +1,200 @@
+package web
+
+import (
+	"fmt"
+
+	"github.com/clbi/CCCP-Server/internal/auth"
+	"github.com/clbi/CCCP-Server/internal/db"
+)
+
+templ vulnsPage(user *auth.User, v vulnsView) {
+	@layout("Vulnerabilities", user) {
+		<div class="bar">
+			<h1>Vulnerabilities <span class="muted">{ fmt.Sprint(len(v.Rows)) }</span></h1>
+			<input
+				type="search"
+				name="q"
+				value={ v.Q }
+				placeholder="Filter by CVE or package"
+				hx-get="/vulnerabilities"
+				hx-include="#vuln-filters input"
+				hx-trigger="input changed delay:300ms, search"
+				hx-target="#vuln-rows"
+				hx-select="#vuln-rows"
+				hx-swap="outerHTML"
+				hx-push-url="true"
+			/>
+		</div>
+		<section class="tiles">
+			@tile("Vulnerabilities (exact matches)", fmt.Sprint(v.Counts.Vulns), "")
+			@tileLink("Known exploited (CISA KEV)", fmt.Sprint(v.Counts.KevVulns), sevClass("Critical", v.Counts.KevVulns), "/vulnerabilities?kev=1")
+			@tile("Machines with known exploited", fmt.Sprint(v.Counts.AssetsWithKev), sevClass("Critical", v.Counts.AssetsWithKev))
+			@tile("Machines with critical", fmt.Sprint(v.Counts.AssetsWithCritical), sevClass("High", v.Counts.AssetsWithCritical))
+		</section>
+		<div id="vuln-filters" class="filters top-gap">
+			<a href={ v.filterURL(false, v.ExactOnly) } class={ templ.KV("active", !v.KEVOnly) }>All</a>
+			<a href={ v.filterURL(true, v.ExactOnly) } class={ templ.KV("active", v.KEVOnly) }>Known exploited</a>
+			<a href={ v.filterURL(v.KEVOnly, !v.ExactOnly) } class={ templ.KV("active", !v.ExactOnly) }>Include uncertain matches</a>
+			if v.KEVOnly {
+				<input type="hidden" name="kev" value="1"/>
+			}
+			if !v.ExactOnly {
+				<input type="hidden" name="uncertain" value="1"/>
+			}
+		</div>
+		<div id="vuln-rows" class="table-wrap">
+			if len(v.Rows) == 0 {
+				<p class="muted pad">No vulnerabilities match. Machines are matched when their SBOM or Windows build arrives and the vulnerability data is loaded.</p>
+			} else {
+				@vulnTable(v.Rows)
+				if len(v.Rows) == v.Limit {
+					<p class="muted small pad">Showing the first { fmt.Sprint(v.Limit) }. Filter to see the rest.</p>
+				}
+			}
+		</div>
+		<section class="feeds muted small">
+			for _, f := range v.Feeds {
+				<p>
+					{ feedLine(f) }
+					if f.Error != "" {
+						<span class="error">Last update failed: { f.Error }</span>
+					}
+				</p>
+			}
+			if len(v.Feeds) == 0 {
+				<p>No vulnerability data loaded yet. It is downloaded nightly, or imported from an offline bundle with <code>cccp-server vuln-bundle import</code>.</p>
+			}
+			<p>Uncertain matches come from CPE names guessed from a program's name and publisher (Windows and macOS programs have no package URL). Check them before acting.</p>
+		</section>
+	}
+}
+
+templ vulnTable(rows []db.ListVulnerabilitiesRow) {
+	<table>
+		<thead><tr><th>Vulnerability</th><th>Severity</th><th class="num">CVSS</th><th class="num">EPSS</th><th class="num">Machines</th><th>Packages</th></tr></thead>
+		<tbody>
+			for _, r := range rows {
+				<tr>
+					<td>
+						<a href={ vulnURL(r.ID) }>{ r.ID }</a>
+						@kevBadges(r.Kev, r.KevRansomware, r.KevDue)
+						if r.Uncertain {
+							<span class="tag">uncertain</span>
+						}
+						<div class="muted small clip">{ r.Description }</div>
+					</td>
+					<td><span class={ "sev", "sev-" + r.Severity }>{ r.Severity }</span></td>
+					<td class="num">{ cvss(r.Cvss) }</td>
+					<td class="num">{ epss(r.Epss) }</td>
+					<td class="num">{ fmt.Sprint(r.Assets) }</td>
+					<td class="small">{ r.Packages }</td>
+				</tr>
+			}
+		</tbody>
+	</table>
+}
+
+templ kevBadges(kev, ransomware bool, due pgtypeDate) {
+	if kev {
+		<span class={ "badge", "kev", templ.KV("overdue", kevOverdue(due)) } title={ "In CISA's Known Exploited Vulnerabilities catalog, due " + pdate(due) }>KEV</span>
+	}
+	if ransomware {
+		<span class="badge kev" title="Known to be used in ransomware campaigns">ransomware</span>
+	}
+}
+
+templ vulnPage(user *auth.User, v vulnView) {
+	@layout(v.Vuln.ID, user) {
+		<p><a href="/vulnerabilities">← Vulnerabilities</a></p>
+		<div class="bar">
+			<h1>
+				{ v.Vuln.ID }
+				@kevBadges(v.Vuln.Kev, v.Vuln.KevRansomware, v.Vuln.KevDue)
+			</h1>
+			if u := sourceURL(v.Vuln.Url); u != "" {
+				<a href={ u } rel="noopener noreferrer" target="_blank">Source ↗</a>
+			}
+		</div>
+		<section class="facts">
+			@fact("Severity", v.Vuln.Severity)
+			@fact("CVSS", cvss(v.Vuln.Cvss))
+			@fact("EPSS (exploitation in 30 days)", epss(v.Vuln.Epss))
+			if v.Vuln.EpssPercentile != nil {
+				@fact("EPSS percentile", fmt.Sprintf("%.0f", *v.Vuln.EpssPercentile*100))
+			}
+			@fact("Added to CISA KEV", pdate(v.Vuln.KevAdded))
+			@fact("CISA due date", pdate(v.Vuln.KevDue))
+			@fact("Machines", fmt.Sprint(len(uniqueAssets(v.Assets))))
+		</section>
+		if v.Vuln.Description != "" {
+			<p class="card">{ v.Vuln.Description }</p>
+		}
+		<h2>Affected machines</h2>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Machine</th><th>Package</th><th>Version</th><th>Fixed in</th><th>Matched by</th><th>First seen</th></tr></thead>
+				<tbody>
+					for _, a := range v.Assets {
+						<tr>
+							<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=vulns", a.AssetID)) }>{ a.DisplayName }</a> <div class="muted small">{ a.Os }</div></td>
+							<td>{ a.Package }</td>
+							<td class="small"><code>{ a.Version }</code></td>
+							<td class="small"><code>{ a.FixedIn }</code></td>
+							<td class="small">
+								{ matchedBy(a.MatchedBy) }
+								if a.Confidence == "uncertain" {
+									<span class="tag">uncertain</span>
+								}
+							</td>
+							<td class="small">{ a.FirstSeen.Format("2006-01-02") }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+templ vulnsTab(v assetView) {
+	<section class="tiles">
+		@tile("Vulnerabilities", fmt.Sprint(v.VulnCounts.Total), "")
+		@tile("Known exploited", fmt.Sprint(v.VulnCounts.Kev), sevClass("Critical", v.VulnCounts.Kev))
+		@tile("Critical", fmt.Sprint(v.VulnCounts.Critical), sevClass("High", v.VulnCounts.Critical))
+		@tile("Uncertain", fmt.Sprint(v.VulnCounts.Uncertain), "")
+	</section>
+	<div class="filters top-gap">
+		<a href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=vulns", v.Asset.ID)) } class={ templ.KV("active", !v.ExactOnly) }>All matches</a>
+		<a href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=vulns&exact=1", v.Asset.ID)) } class={ templ.KV("active", v.ExactOnly) }>Exact only</a>
+	</div>
+	if len(v.Vulns) == 0 {
+		<p class="muted">No known vulnerabilities. Findings come from the latest SBOM and, on Windows, the build number.</p>
+	} else {
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>Vulnerability</th><th>Severity</th><th class="num">CVSS</th><th class="num">EPSS</th><th>Package</th><th>Version</th><th>Fixed in</th><th>First seen</th></tr></thead>
+				<tbody>
+					for _, r := range v.Vulns {
+						<tr>
+							<td>
+								<a href={ vulnURL(r.VulnID) }>{ r.VulnID }</a>
+								@kevBadges(r.Kev, r.KevRansomware, r.KevDue)
+							</td>
+							<td><span class={ "sev", "sev-" + r.Severity }>{ r.Severity }</span></td>
+							<td class="num">{ cvss(r.Cvss) }</td>
+							<td class="num">{ epss(r.Epss) }</td>
+							<td>
+								{ r.Package }
+								if r.Confidence == "uncertain" {
+									<span class="tag" title={ matchedBy(r.MatchedBy) }>uncertain</span>
+								}
+							</td>
+							<td class="small"><code>{ r.Version }</code></td>
+							<td class="small"><code>{ r.FixedIn }</code></td>
+							<td class="small">{ r.FirstSeen.Format("2006-01-02") }</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+	}
+}
