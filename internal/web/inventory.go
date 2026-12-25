@@ -239,3 +239,13 @@ func webhookHost(u string) string {
 	}
 	return p.Scheme + "://" + p.Host + "/…"
 }
+
+// coverage splits the machines by whether they report. The three parts do not overlap.
+func (v inventoryView) coverage() []part {
+	c := v.Counts
+	return []part{
+		{Name: "Reporting", Class: "c-ok", N: c.Hosts - c.NeverScanned - c.Silent},
+		{Name: fmt.Sprintf("Silent for %d days", v.SilentDays), Class: "c-high", N: c.Silent, Href: "/inventory?view=silent"},
+		{Name: "Never scanned", Class: "c-crit", N: c.NeverScanned, Href: "/inventory?view=never"},
+	}
+}

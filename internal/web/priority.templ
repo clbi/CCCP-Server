@@ -27,14 +27,39 @@ templ priorityPage(user *auth.User, v priorityView) {
 				hx-trigger="input changed delay:300ms, search"
 				hx-target="#priority-rows"
 				hx-select="#priority-rows"
+				hx-select-oob="#priority-matrix"
 				hx-swap="outerHTML"
 				hx-push-url="true"
 			/>
 		</div>
-		<section class="tiles">
-			for _, b := range priority.Buckets {
-				@tileLink(bucketLabel(b), fmt.Sprint(v.Buckets[b]), "tile-"+b, string(v.Filter.with("bucket", b)))
-			}
+		<section class="grid2 no-top">
+			<div class="card">
+				<h2>Machines per bucket</h2>
+				@breakdown("Machines by priority", v.bucketLinks())
+			</div>
+			<div class="card" id="priority-matrix">
+				<h2>Criticality and exposure of the machines listed</h2>
+				<table class="matrix">
+					<thead>
+						<tr>
+							<td></td>
+							for _, e := range priority.Exposures {
+								<th scope="col">{ e }</th>
+							}
+						</tr>
+					</thead>
+					<tbody>
+						for i := len(priority.Criticalities) - 1; i >= 0; i-- {
+							<tr>
+								<th scope="row">{ priority.Criticalities[i] }</th>
+								for _, e := range priority.Exposures {
+									<td class={ heatClass(share(matrixCell(v.Rows, priority.Criticalities[i], e), len(v.Rows))) }>{ fmt.Sprint(matrixCell(v.Rows, priority.Criticalities[i], e)) }</td>
+								}
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
 		</section>
 		<div id="priority-filters" class="filters top-gap">
 			<a href={ v.Filter.with("bucket", "") } class={ templ.KV("active", v.Filter.Bucket == "") }>All buckets</a>
@@ -78,7 +103,7 @@ templ priorityPage(user *auth.User, v priorityView) {
 						for _, a := range v.Rows {
 							<tr>
 								<td>@bucketBadge(a.Bucket)</td>
-								<td class="num">{ scoreText(a.RiskScore) }</td>
+								<td class="num with-meter">{ scoreText(a.RiskScore) }@meter(bucketClass(a.Bucket), a.RiskScore, 100)</td>
 								<td><a href={ templ.SafeURL(fmt.Sprintf("/assets/%d", a.ID)) }>{ a.DisplayName }</a><div class="muted small">{ a.Os }</div></td>
 								<td class="small">{ a.RiskReason }</td>
 								<td class="small">{ a.Criticality }</td>
@@ -201,7 +226,12 @@ templ riskTable(user *auth.User, rows []db.ListRiskAcceptancesRow, showRef bool)
 					if showRef {
 						<th>What</th>
 					}
-					<th>Where</th><th>Reason</th><th>Until</th><th>By</th><th>State</th><th></th>
+					<th>Where</th>
+					<th>Reason</th>
+					<th>Until</th>
+					<th>By</th>
+					<th>State</th>
+					<th></th>
 				</tr>
 			</thead>
 			<tbody>
@@ -227,7 +257,7 @@ templ riskTable(user *auth.User, rows []db.ListRiskAcceptancesRow, showRef bool)
 						<td class="small">{ r.ExpiresOn.Format("2006-01-02") }</td>
 						<td class="small">{ r.CreatedBy }<div class="muted">{ r.CreatedAt.Format("2006-01-02") }</div></td>
 						<td class="small">
-							switch {
+							switch  {
 								case r.RevokedAt != nil:
 									revoked by { deref(r.RevokedBy) }
 								case r.Active:

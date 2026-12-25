@@ -21,7 +21,10 @@ It runs where your data should stay: one slim Go binary in a distroless containe
 Supabase) as the only dependency. It has no agents of its own, no cloud service and no per-device licence, and it
 is open source under AGPL-3.0.
 
-![Dashboard: estate score, machines with critical and high failures, what to patch first and trends](docs/screenshots/dashboard.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img src="docs/screenshots/dashboard.png" alt="Dashboard: security score, what to patch first, failing checks by severity and trends">
+</picture>
 
 <table>
 <tr>
@@ -111,18 +114,25 @@ imported every `CCCP_IMPORT_INTERVAL`; the folder is never written to.
 
 ## What you see
 
-- **Dashboard**: machines, how many reported in the last week, average score, machines with critical and
-  high failures, new failures and fixes in the last 7 days, trend charts (30 days to 3 years), the most failed
-  checks and the ISO 27002 controls with most failing machines, each compared with 30 days ago.
+- **Dashboard**: the average score, what to patch first, failing checks by severity, machines with critical and
+  high failures and known exploited CVEs, trends over 30 days to 3 years, new failures against fixes, how the
+  machines spread over the score scale, the score per platform, a heat map of the ISO 27002 controls, and the most
+  failed checks and controls compared with 30 days ago.
 - **Assets**: every machine and tenant (Microsoft 365 / Entra ID / Azure scans, under their own filter) with its checks, applications, SBOM, score trend, status changes and scan
   history.
-- **Checks**: every check with how many machines pass and fail it, its trend and the machines failing it.
-- **Controls**: every ISO/IEC 27002:2022 control assessed by checks, with compliant and failing machines over time.
+- **Checks**: every check with how many machines pass and fail it, its trend and the machines failing it, and
+  the failing results per category.
+- **Controls**: every ISO/IEC 27002:2022 control assessed by checks, with compliant and failing machines over time
+  and a heat map of the share of machines failing each one.
 - **Vulnerabilities**: known CVEs on the machines, known exploited ones (CISA KEV) first, with CVSS and EPSS, the
-  machines and packages affected and the version that fixes them. Each machine has a Vulnerabilities tab.
+  machines and packages affected and the version that fixes them. A map places each one by how bad it is (CVSS)
+  and how likely it is to be exploited (EPSS). Each machine has a Vulnerabilities tab.
 - **Priority**: every machine in a bucket, Patch now, High, Medium or Low, with the reason. Administrators set
   each machine's criticality, exposure, owner and tags, and accept risks with a reason and an end date. All
   changes are in the audit log.
+
+The interface follows the light or dark theme of the computer, and can be switched in the side bar. Point at a
+chart for exact values, or open *Show as table* below it.
 
 Trends come from daily aggregates that are kept for 3 years (`CCCP_AGGREGATE_RETENTION_DAYS`), longer than
 scans and status changes (13 months, `CCCP_RETENTION_DAYS`). Per-machine trends are built from stored scans, so

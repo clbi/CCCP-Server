@@ -15,34 +15,41 @@ templ layout(title string, user *auth.User) {
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			<title>{ title } · CCCP Server</title>
+			<link rel="icon" href="/static/icon.svg" type="image/svg+xml"/>
 			<link rel="stylesheet" href="/static/app.css"/>
 			<meta name="htmx-config" content='{"includeIndicatorStyles":false}'/>
+			<script src="/static/app.js"></script>
 			<script src="/static/htmx.min.js" defer></script>
 		</head>
-		<body>
-			<header class="top">
-				<a class="brand" href="/">CCCP Server</a>
-				if user != nil {
-					<nav>
-						<a href="/">Dashboard</a>
-						<a href="/assets">Assets</a>
-						<a href="/checks">Checks</a>
-						<a href="/controls">Controls</a>
-						<a href="/vulnerabilities">Vulnerabilities</a>
-						<a href="/priority">Priority</a>
-						<a href="/risk">Accepted risks</a>
-						<a href="/inventory">Inventory</a>
+		<body class={ templ.KV("signed-out", user == nil) }>
+			@svgDefs()
+			if user != nil {
+				<header class="side">
+					<a class="brand" href="/">
+						@icon("logo")
+						<span>CCCP Server</span>
+					</a>
+					<nav aria-label="Main">
+						@navItem("/", "dashboard", "Dashboard")
+						@navItem("/assets", "assets", "Assets")
+						@navItem("/checks", "checks", "Checks")
+						@navItem("/controls", "controls", "Controls")
+						@navItem("/vulnerabilities", "vulns", "Vulnerabilities")
+						@navItem("/priority", "priority", "Priority")
+						@navItem("/risk", "risk", "Accepted risks")
+						@navItem("/inventory", "inventory", "Inventory")
 						if user.IsAdmin() {
-							<a href="/audit">Audit log</a>
-							<a href="/settings">Settings</a>
+							@navItem("/audit", "audit", "Audit log")
+							@navItem("/settings", "settings", "Settings")
 						}
 					</nav>
-					<form method="post" action="/logout" class="who">
-						<span>{ user.Name } ({ user.Role })</span>
-						<button type="submit" class="link">Sign out</button>
-					</form>
-				}
-			</header>
+					<div class="who">
+						<span class="who-name">{ user.Name } ({ user.Role })</span>
+						<button type="button" class="link" data-theme-toggle hidden>Switch theme</button>
+						<form method="post" action="/logout"><button type="submit" class="link">Sign out</button></form>
+					</div>
+				</header>
+			}
 			<main>
 				{ children... }
 			</main>
@@ -53,6 +60,10 @@ templ layout(title string, user *auth.User) {
 templ loginPage(oidc, local bool, errMsg, next string) {
 	@layout("Sign in", nil) {
 		<section class="card narrow">
+			<div class="login-brand">
+				@icon("logo")
+				<span>CCCP Server</span>
+			</div>
 			<h1>Sign in</h1>
 			if errMsg != "" {
 				<p class="error">{ errMsg }</p>
@@ -129,6 +140,7 @@ templ assetTable(rows []db.ListAssetsByKindRow) {
 						<th class="num">High</th>
 						<th class="num">Medium</th>
 						<th class="num">Low</th>
+						<th>Failed checks</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -146,11 +158,16 @@ templ assetTable(rows []db.ListAssetsByKindRow) {
 							</td>
 							<td>{ r.Os }</td>
 							<td>{ ago(r.LastScanAt) }</td>
-							<td class="num">{ score(r.WeightedScore) }</td>
+							<td class="num with-meter">{ score(r.WeightedScore) }@scoreMeter(r.WeightedScore)</td>
 							<td class={ "num", sevClass("Critical", r.FailCritical) }>{ count(r.FailCritical) }</td>
 							<td class={ "num", sevClass("High", r.FailHigh) }>{ count(r.FailHigh) }</td>
 							<td class="num">{ count(r.FailMedium) }</td>
 							<td class="num">{ count(r.FailLow) }</td>
+							<td class="mini">
+								if r.FailCritical != nil {
+									@segBarOf("Failed checks", assetParts(r), mostFailed(rows))
+								}
+							</td>
 						</tr>
 					}
 				</tbody>
@@ -202,13 +219,19 @@ templ assetPage(user *auth.User, v assetView) {
 			<div><dt>Priority</dt><dd>@bucketBadge(v.Asset.Bucket) <a class="small" href={ templ.SafeURL(fmt.Sprintf("/assets/%d?tab=properties", v.Asset.ID)) }>score { scoreText(v.Asset.RiskScore) }</a></dd></div>
 		</section>
 		if v.Scan != nil {
-			<section class="tiles">
-				@tile("Weighted score", score(v.Scan.WeightedScore), "")
-				@tile("Critical", fmt.Sprint(v.Scan.FailCritical), sevClass("Critical", v.Scan.FailCritical))
-				@tile("High", fmt.Sprint(v.Scan.FailHigh), sevClass("High", v.Scan.FailHigh))
-				@tile("Medium", fmt.Sprint(v.Scan.FailMedium), "")
-				@tile("Low", fmt.Sprint(v.Scan.FailLow), "")
-				@tile("Passed", fmt.Sprintf("%d / %d", v.Scan.Pass, v.Scan.Pass+v.Scan.Fail), "")
+			<section class="hero hero-asset">
+				<div class="card hero-score">
+					<h2>Weighted score</h2>
+					@gauge("Weighted score", scoreOr(v.Scan.WeightedScore))
+				</div>
+				<div class="card">
+					<h2>Failed checks by severity</h2>
+					@breakdown("Failed checks", severityParts(v.Scan.FailCritical, v.Scan.FailHigh, v.Scan.FailMedium, v.Scan.FailLow))
+				</div>
+				<div class="card">
+					<h2>Check results</h2>
+					@breakdown("Check results", resultParts(v))
+				</div>
 			</section>
 			@assetTrend(v)
 			<p class="muted small">Profile { v.Scan.Profile } · WinCompliance { v.Scan.ToolVersion } · { v.Scan.Source } · { v.Scan.StartedAt.Format("2006-01-02 15:04 MST") }</p>

@@ -29,6 +29,10 @@ type dashboardView struct {
 	CompareDays int
 	Vulns       db.FleetVulnCountsRow
 	Buckets     map[string]int32
+	Scores      []db.ScoreDistributionRow
+	Platforms   []db.PlatformScoresRow
+	Periods     []db.ChangesByPeriodRow
+	VulnSevs    []db.VulnSeverityCountsRow
 }
 
 func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -58,16 +62,33 @@ func (h *Web) dashboard(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	if v.Scores, err = q.ScoreDistribution(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.Platforms, err = q.PlatformScores(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	since := periodStart(changeUnit(v.Range), today().AddDate(0, 0, -v.Range))
+	if v.Periods, err = q.ChangesByPeriod(ctx, db.ChangesByPeriodParams{Unit: changeUnit(v.Range), Since: since}); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.VulnSevs, err = q.VulnSeverityCounts(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
 	week := time.Now().Add(-7 * 24 * time.Hour)
 	if v.Changes, err = q.ChangeCounts(ctx, week); err != nil {
 		h.fail(w, err)
 		return
 	}
-	if v.Recent, err = q.RecentChanges(ctx, db.RecentChangesParams{Since: week, Lim: 15}); err != nil {
+	if v.Recent, err = q.RecentChanges(ctx, db.RecentChangesParams{Since: week, Lim: 10}); err != nil {
 		h.fail(w, err)
 		return
 	}
-	if v.TopChecks, err = q.TopFailingChecks(ctx, db.TopFailingChecksParams{CompareDay: compare, Lim: 15}); err != nil {
+	if v.TopChecks, err = q.TopFailingChecks(ctx, db.TopFailingChecksParams{CompareDay: compare, Lim: 10}); err != nil {
 		h.fail(w, err)
 		return
 	}
@@ -228,19 +249,24 @@ func fleetScoreSeries(rows []db.FleetDaily) series {
 	return s
 }
 
-func fleetFailSeries(rows []db.FleetDaily) []series {
-	crit := series{Name: "Machines with critical failures", Class: "s-crit"}
-	high := series{Name: "Machines with high failures", Class: "s-high"}
+// fleetSeveritySeries is the number of failing checks on all machines, by severity.
+func fleetSeveritySeries(rows []db.FleetDaily) []series {
+	ss := severitySeries()
 	for _, r := range rows {
-		crit.Points = append(crit.Points, point{r.Day, float64(r.AssetsWithCritical)})
-		high.Points = append(high.Points, point{r.Day, float64(r.AssetsWithHigh)})
+		for i, n := range []int32{r.FailCritical, r.FailHigh, r.FailMedium, r.FailLow} {
+			ss[i].Points = append(ss[i].Points, point{r.Day, float64(n)})
+		}
 	}
-	return []series{crit, high}
+	return ss
+}
+
+func severitySeries() []series {
+	return []series{{Name: "Critical", Class: "s-crit"}, {Name: "High", Class: "s-high"}, {Name: "Medium", Class: "s-med"}, {Name: "Low", Class: "s-low"}}
 }
 
 func checkSeries(rows []db.CheckTrendRow) []series {
 	fail := series{Name: "Failing", Class: "s-crit"}
-	pass := series{Name: "Passing", Class: "s-ok"}
+	pass := series{Name: "Passing", Class: "s-calm"}
 	for _, r := range rows {
 		fail.Points = append(fail.Points, point{r.Day, float64(r.Fail)})
 		pass.Points = append(pass.Points, point{r.Day, float64(r.Pass)})
@@ -250,7 +276,7 @@ func checkSeries(rows []db.CheckTrendRow) []series {
 
 func controlSeries(rows []db.ControlTrendRow) []series {
 	fail := series{Name: "Machines failing", Class: "s-crit"}
-	ok := series{Name: "Machines compliant", Class: "s-ok"}
+	ok := series{Name: "Machines compliant", Class: "s-calm"}
 	for _, r := range rows {
 		fail.Points = append(fail.Points, point{r.Day, float64(r.AssetsFailing)})
 		ok.Points = append(ok.Points, point{r.Day, float64(r.AssetsCompliant)})
@@ -269,15 +295,13 @@ func assetScoreSeries(rows []db.AssetTrendRow) series {
 }
 
 func assetFailSeries(rows []db.AssetTrendRow) []series {
-	crit := series{Name: "Critical", Class: "s-crit"}
-	high := series{Name: "High", Class: "s-high"}
-	other := series{Name: "Medium and low", Class: "s-muted"}
+	ss := severitySeries()
 	for _, r := range rows {
-		crit.Points = append(crit.Points, point{r.Day, float64(r.FailCritical)})
-		high.Points = append(high.Points, point{r.Day, float64(r.FailHigh)})
-		other.Points = append(other.Points, point{r.Day, float64(r.FailMedium + r.FailLow)})
+		for i, n := range []int32{r.FailCritical, r.FailHigh, r.FailMedium, r.FailLow} {
+			ss[i].Points = append(ss[i].Points, point{r.Day, float64(n)})
+		}
 	}
-	return []series{crit, high, other}
+	return ss
 }
 
 // Template helpers.

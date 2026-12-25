@@ -22,6 +22,10 @@ templ inventoryPageT(user *auth.User, v inventoryView) {
 			if v.ImportError != "" {
 				<p class="error top-gap">{ v.ImportError }</p>
 			}
+			<section class="card top-gap">
+				<h2>Coverage</h2>
+				@breakdown("Machines by reporting", v.coverage())
+			</section>
 			<section class="tiles top-gap">
 				@tile("Machines", fmt.Sprint(v.Counts.Hosts), "")
 				for _, view := range inventoryViews {
@@ -50,7 +54,7 @@ templ inventoryPageT(user *auth.User, v inventoryView) {
 									<td class="small">{ ago(a.LastScanAt) }</td>
 									<td class="small">{ ago(a.DirLastLogon) }</td>
 									<td class="small">
-										switch {
+										switch  {
 											case a.DirSource == "":
 												no
 											case !a.DirEnabled:
@@ -73,7 +77,8 @@ templ inventoryPageT(user *auth.User, v inventoryView) {
 				<form method="post" action="/inventory/import" enctype="multipart/form-data" class="card stack">
 					<p class="small">
 						Or upload a CSV export, made on a domain-joined computer with:
-						<br/><code>Get-ADComputer -Filter * -Properties DNSHostName,OperatingSystem,LastLogonDate | Select Name,DNSHostName,OperatingSystem,Enabled,LastLogonDate,DistinguishedName | Export-Csv computers.csv -NoTypeInformation</code>
+						<br/>
+						<code>Get-ADComputer -Filter * -Properties DNSHostName,OperatingSystem,LastLogonDate | Select Name,DNSHostName,OperatingSystem,Enabled,LastLogonDate,DistinguishedName | Export-Csv computers.csv -NoTypeInformation</code>
 					</p>
 					<input type="file" name="file" accept=".csv,text/csv" required/>
 					<button type="submit" class="button primary">Import</button>

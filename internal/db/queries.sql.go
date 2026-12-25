@@ -356,6 +356,47 @@ func (q *Queries) ChangeCounts(ctx context.Context, since time.Time) (ChangeCoun
 	return i, err
 }
 
+const changesByPeriod = `-- name: ChangesByPeriod :many
+SELECT date_trunc($1::text, at AT TIME ZONE 'UTC')::date AS period,
+       (count(*) FILTER (WHERE new_status = 'Fail' AND old_status <> 'Fail'))::int AS new_failures,
+       (count(*) FILTER (WHERE old_status = 'Fail' AND new_status = 'Pass'))::int AS fixed
+FROM result_changes
+WHERE old_status <> '' AND at >= $2::timestamptz
+GROUP BY 1 ORDER BY 1
+`
+
+type ChangesByPeriodParams struct {
+	Unit  string
+	Since time.Time
+}
+
+type ChangesByPeriodRow struct {
+	Period      time.Time
+	NewFailures int32
+	Fixed       int32
+}
+
+// New failures and fixes per day, week or month (UTC), not counting the first scan of an asset.
+func (q *Queries) ChangesByPeriod(ctx context.Context, arg ChangesByPeriodParams) ([]ChangesByPeriodRow, error) {
+	rows, err := q.db.Query(ctx, changesByPeriod, arg.Unit, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChangesByPeriodRow
+	for rows.Next() {
+		var i ChangesByPeriodRow
+		if err := rows.Scan(&i.Period, &i.NewFailures, &i.Fixed); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const checkAssets = `-- name: CheckAssets :many
 SELECT r.asset_id, a.display_name, a.fqdn, a.os, r.status, r.severity, r.message, r.since
 FROM asset_results r
@@ -2717,6 +2758,49 @@ func (q *Queries) MarkImportedFile(ctx context.Context, arg MarkImportedFilePara
 	return err
 }
 
+const platformScores = `-- name: PlatformScores :many
+SELECT (CASE WHEN a.kind = 'tenant' THEN 'Tenants' WHEN a.family = '' THEN 'Other' ELSE a.family END)::text AS platform,
+       count(*)::int AS assets, avg(s.weighted_score)::float8 AS avg_weighted_score,
+       (count(*) FILTER (WHERE s.fail_critical > 0))::int AS assets_with_critical
+FROM assets a
+JOIN scans s ON s.id = a.last_scan_id
+WHERE s.weighted_score IS NOT NULL
+GROUP BY 1 ORDER BY 2 DESC, 1
+`
+
+type PlatformScoresRow struct {
+	Platform           string
+	Assets             int32
+	AvgWeightedScore   float64
+	AssetsWithCritical int32
+}
+
+// Average score per operating system family; tenants are a group of their own.
+func (q *Queries) PlatformScores(ctx context.Context) ([]PlatformScoresRow, error) {
+	rows, err := q.db.Query(ctx, platformScores)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PlatformScoresRow
+	for rows.Next() {
+		var i PlatformScoresRow
+		if err := rows.Scan(
+			&i.Platform,
+			&i.Assets,
+			&i.AvgWeightedScore,
+			&i.AssetsWithCritical,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const priorityAssets = `-- name: PriorityAssets :many
 
 SELECT a.id, a.kind, a.criticality, a.exposure,
@@ -3064,6 +3148,42 @@ func (q *Queries) ScanExists(ctx context.Context, scanUuid string) (bool, error)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const scoreDistribution = `-- name: ScoreDistribution :many
+
+SELECT least(floor(s.weighted_score / 10), 9)::int AS bin, count(*)::int AS assets
+FROM assets a
+JOIN scans s ON s.id = a.last_scan_id
+WHERE s.weighted_score IS NOT NULL
+GROUP BY 1 ORDER BY 1
+`
+
+type ScoreDistributionRow struct {
+	Bin    int32
+	Assets int32
+}
+
+// Breakdowns behind the charts.
+// Assets per ten points of weighted score: bin 0 is 0-9, bin 9 is 90-100.
+func (q *Queries) ScoreDistribution(ctx context.Context) ([]ScoreDistributionRow, error) {
+	rows, err := q.db.Query(ctx, scoreDistribution)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScoreDistributionRow
+	for rows.Next() {
+		var i ScoreDistributionRow
+		if err := rows.Scan(&i.Bin, &i.Assets); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setAssetLastScan = `-- name: SetAssetLastScan :exec
@@ -3591,6 +3711,68 @@ func (q *Queries) UpsertVulnerabilities(ctx context.Context, arg UpsertVulnerabi
 		arg.Urls,
 	)
 	return err
+}
+
+const vulnAges = `-- name: VulnAges :one
+SELECT (count(*) FILTER (WHERE f.seen >= now() - interval '7 days'))::int AS week,
+       (count(*) FILTER (WHERE f.seen < now() - interval '7 days' AND f.seen >= now() - interval '30 days'))::int AS month,
+       (count(*) FILTER (WHERE f.seen < now() - interval '30 days' AND f.seen >= now() - interval '90 days'))::int AS quarter,
+       (count(*) FILTER (WHERE f.seen < now() - interval '90 days'))::int AS older
+FROM (SELECT min(first_seen) AS seen FROM asset_vulns WHERE confidence = 'exact' GROUP BY asset_id, vuln_id) f
+`
+
+type VulnAgesRow struct {
+	Week    int32
+	Month   int32
+	Quarter int32
+	Older   int32
+}
+
+// How long the open findings (exact matches, one per machine and vulnerability) have been known.
+func (q *Queries) VulnAges(ctx context.Context) (VulnAgesRow, error) {
+	row := q.db.QueryRow(ctx, vulnAges)
+	var i VulnAgesRow
+	err := row.Scan(
+		&i.Week,
+		&i.Month,
+		&i.Quarter,
+		&i.Older,
+	)
+	return i, err
+}
+
+const vulnSeverityCounts = `-- name: VulnSeverityCounts :many
+SELECT v.severity, count(*)::int AS vulns, (count(*) FILTER (WHERE v.kev))::int AS kev
+FROM vulnerabilities v
+WHERE EXISTS (SELECT 1 FROM asset_vulns av WHERE av.vuln_id = v.id AND av.confidence = 'exact')
+GROUP BY v.severity
+`
+
+type VulnSeverityCountsRow struct {
+	Severity string
+	Vulns    int32
+	Kev      int32
+}
+
+// Vulnerabilities (exact matches) per severity.
+func (q *Queries) VulnSeverityCounts(ctx context.Context) ([]VulnSeverityCountsRow, error) {
+	rows, err := q.db.Query(ctx, vulnSeverityCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []VulnSeverityCountsRow
+	for rows.Next() {
+		var i VulnSeverityCountsRow
+		if err := rows.Scan(&i.Severity, &i.Vulns, &i.Kev); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const vulnerabilityAssets = `-- name: VulnerabilityAssets :many

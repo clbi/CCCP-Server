@@ -27,6 +27,8 @@ type vulnsView struct {
 	Feeds     []db.VulnFeed
 	Counts    db.FleetVulnCountsRow
 	Limit     int
+	Sevs      []db.VulnSeverityCountsRow
+	Ages      db.VulnAgesRow
 }
 
 // filterURL is the list URL with one filter changed.
@@ -62,6 +64,14 @@ func (h *Web) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.Counts, err = q.FleetVulnCounts(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.Sevs, err = q.VulnSeverityCounts(ctx); err != nil {
+		h.fail(w, err)
+		return
+	}
+	if v.Ages, err = q.VulnAges(ctx); err != nil {
 		h.fail(w, err)
 		return
 	}

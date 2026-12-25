@@ -21,6 +21,7 @@ templ vulnsPage(user *auth.User, v vulnsView) {
 				hx-trigger="input changed delay:300ms, search"
 				hx-target="#vuln-rows"
 				hx-select="#vuln-rows"
+				hx-select-oob="#vuln-map"
 				hx-swap="outerHTML"
 				hx-push-url="true"
 			/>
@@ -31,6 +32,16 @@ templ vulnsPage(user *auth.User, v vulnsView) {
 			@tile("Machines with known exploited", fmt.Sprint(v.Counts.AssetsWithKev), sevClass("Critical", v.Counts.AssetsWithKev))
 			@tile("Machines with critical", fmt.Sprint(v.Counts.AssetsWithCritical), sevClass("High", v.Counts.AssetsWithCritical))
 		</section>
+		<div class="grid2">
+			<section class="card">
+				<h2>By severity</h2>
+				@breakdown("Vulnerabilities", vulnSeverityParts(v.Sevs))
+			</section>
+			<section class="card">
+				<h2>How long open findings have been known</h2>
+				@columnChart("Open findings by how long they have been known", "Known for", "Open findings", ageColumns(v.Ages))
+			</section>
+		</div>
 		<div id="vuln-filters" class="filters top-gap">
 			<a href={ v.filterURL(false, v.ExactOnly) } class={ templ.KV("active", !v.KEVOnly) }>All</a>
 			<a href={ v.filterURL(true, v.ExactOnly) } class={ templ.KV("active", v.KEVOnly) }>Known exploited</a>
@@ -42,6 +53,10 @@ templ vulnsPage(user *auth.User, v vulnsView) {
 				<input type="hidden" name="uncertain" value="1"/>
 			}
 		</div>
+		<section id="vuln-map" class="card gap-below">
+			<h2>What is worth fixing first</h2>
+			@vulnScatter(v.Rows)
+		</section>
 		<div id="vuln-rows" class="table-wrap">
 			if len(v.Rows) == 0 {
 				<p class="muted pad">No vulnerabilities match. Machines are matched when their SBOM or Windows build arrives and the vulnerability data is loaded.</p>
@@ -85,7 +100,7 @@ templ vulnTable(rows []db.ListVulnerabilitiesRow) {
 					</td>
 					<td><span class={ "sev", "sev-" + r.Severity }>{ r.Severity }</span></td>
 					<td class="num">{ cvss(r.Cvss) }</td>
-					<td class="num">{ epss(r.Epss) }</td>
+					<td class="num with-meter">{ epss(r.Epss) }@epssMeter(r.Epss)</td>
 					<td class="num">{ fmt.Sprint(r.Assets) }</td>
 					<td class="small">{ r.Packages }</td>
 				</tr>
