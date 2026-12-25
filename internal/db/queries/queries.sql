@@ -705,3 +705,47 @@ ORDER BY coalesce(s.fail_critical, 0) DESC, coalesce(s.fail_high, 0) DESC, a.dis
 
 -- name: LatestDirectorySeen :one
 SELECT coalesce(max(dir_seen_at), '0001-01-01'::timestamptz)::timestamptz FROM assets WHERE dir_source <> '';
+
+-- Breakdowns behind the charts.
+
+-- name: ScoreDistribution :many
+-- Assets per ten points of weighted score: bin 0 is 0-9, bin 9 is 90-100.
+SELECT least(floor(s.weighted_score / 10), 9)::int AS bin, count(*)::int AS assets
+FROM assets a
+JOIN scans s ON s.id = a.last_scan_id
+WHERE s.weighted_score IS NOT NULL
+GROUP BY 1 ORDER BY 1;
+
+-- name: PlatformScores :many
+-- Average score per operating system family; tenants are a group of their own.
+SELECT (CASE WHEN a.kind = 'tenant' THEN 'Tenants' WHEN a.family = '' THEN 'Other' ELSE a.family END)::text AS platform,
+       count(*)::int AS assets, avg(s.weighted_score)::float8 AS avg_weighted_score,
+       (count(*) FILTER (WHERE s.fail_critical > 0))::int AS assets_with_critical
+FROM assets a
+JOIN scans s ON s.id = a.last_scan_id
+WHERE s.weighted_score IS NOT NULL
+GROUP BY 1 ORDER BY 2 DESC, 1;
+
+-- name: ChangesByPeriod :many
+-- New failures and fixes per day, week or month (UTC), not counting the first scan of an asset.
+SELECT date_trunc(sqlc.arg(unit)::text, at AT TIME ZONE 'UTC')::date AS period,
+       (count(*) FILTER (WHERE new_status = 'Fail' AND old_status <> 'Fail'))::int AS new_failures,
+       (count(*) FILTER (WHERE old_status = 'Fail' AND new_status = 'Pass'))::int AS fixed
+FROM result_changes
+WHERE old_status <> '' AND at >= sqlc.arg(since)::timestamptz
+GROUP BY 1 ORDER BY 1;
+
+-- name: VulnSeverityCounts :many
+-- Vulnerabilities (exact matches) per severity.
+SELECT v.severity, count(*)::int AS vulns, (count(*) FILTER (WHERE v.kev))::int AS kev
+FROM vulnerabilities v
+WHERE EXISTS (SELECT 1 FROM asset_vulns av WHERE av.vuln_id = v.id AND av.confidence = 'exact')
+GROUP BY v.severity;
+
+-- name: VulnAges :one
+-- How long the open findings (exact matches, one per machine and vulnerability) have been known.
+SELECT (count(*) FILTER (WHERE f.seen >= now() - interval '7 days'))::int AS week,
+       (count(*) FILTER (WHERE f.seen < now() - interval '7 days' AND f.seen >= now() - interval '30 days'))::int AS month,
+       (count(*) FILTER (WHERE f.seen < now() - interval '30 days' AND f.seen >= now() - interval '90 days'))::int AS quarter,
+       (count(*) FILTER (WHERE f.seen < now() - interval '90 days'))::int AS older
+FROM (SELECT min(first_seen) AS seen FROM asset_vulns WHERE confidence = 'exact' GROUP BY asset_id, vuln_id) f;

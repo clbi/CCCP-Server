@@ -195,7 +195,7 @@ func (h *Web) revokeKeys(w http.ResponseWriter, r *http.Request) {
 
 func (h *Web) render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := c.Render(r.Context(), w); err != nil {
+	if err := c.Render(withPath(r), w); err != nil {
 		h.Log.Error("render", "err", err)
 	}
 }

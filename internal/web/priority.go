@@ -466,3 +466,24 @@ func scoreText(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 func defaultDate() string { return today().AddDate(0, 6, 0).Format("2006-01-02") }
 
 func f64(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+// bucketLinks are the buckets as chart parts that keep the other filters of the page.
+func (v priorityView) bucketLinks() []part {
+	ps := bucketParts(v.Buckets)
+	for i, b := range priority.Buckets {
+		ps[i].Href = string(v.Filter.with("bucket", b))
+	}
+	return ps
+}
+
+func bucketClass(b string) string {
+	switch b {
+	case "patch-now":
+		return "c-crit"
+	case "high":
+		return "c-high"
+	case "medium":
+		return "c-med"
+	}
+	return "c-low"
+}

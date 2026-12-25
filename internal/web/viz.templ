@@ -1,0 +1,157 @@
+package web
+
+import (
+	"fmt"
+
+	"github.com/clbi/CCCP-Server/internal/db"
+)
+
+// breakdown is a whole split into parts: a bar and the list that names and counts them.
+templ breakdown(label string, ps []part) {
+	@segBar(label, ps)
+	<ul class="parts">
+		for _, p := range ps {
+			<li>
+				<span class={ "key", p.Class }></span>
+				if p.Href != "" {
+					<a href={ p.url() }>{ p.Name }</a>
+				} else {
+					<span>{ p.Name }</span>
+				}
+				<span class="muted small">{ pct(p.N, total(ps)) }</span>
+				<strong>{ fmt.Sprint(p.N) }</strong>
+			</li>
+		}
+	</ul>
+}
+
+templ kpiTile(k kpi) {
+	if k.Href != "" {
+		<a class="tile tile-link" href={ templ.SafeURL(k.Href) }>
+			@kpiBody(k)
+		</a>
+	} else {
+		<div class="tile">
+			@kpiBody(k)
+		</div>
+	}
+}
+
+templ kpiBody(k kpi) {
+	<div class="label">{ k.Label }</div>
+	<div class={ "value", k.Class }>{ k.Value }</div>
+	if len(k.Trend) > 1 {
+		if text, class := k.change(); text != "" {
+			<div class={ "small", class }>{ text }</div>
+		}
+		@sparkline(k.Line, k.Trend)
+	} else if k.Whole > 0 {
+		<div class="small delta">{ pct(k.Part, k.Whole) } of all machines</div>
+		@meter(k.Line, float64(k.Part), float64(k.Whole))
+	}
+}
+
+// controlHeat is one square per ISO control, darker the larger the share of machines failing it.
+templ controlHeat(rows []db.ControlsNowRow) {
+	<div class="heatmap">
+		for _, g := range byTheme(rows) {
+			<h3>{ g.Theme }</h3>
+			<div class="heat-row">
+				for _, c := range g.Rows {
+					<a class={ heatClass(controlShare(c)) } href={ controlURL(c.ControlID) } data-tip={ controlTip(c) } aria-label={ controlTip(c) }>
+						<b>{ c.ControlID }</b>
+						<span>{ pct(c.Failing, c.Failing+c.Compliant) }</span>
+					</a>
+				}
+			</div>
+		}
+	</div>
+	<p class="heat-scale muted small" aria-hidden="true">
+		Share of machines failing: 0%
+		<i class="heat h0"></i><i class="heat h1"></i><i class="heat h2"></i><i class="heat h3"></i><i class="heat h4"></i><i class="heat h5"></i>
+		100%
+	</p>
+}
+
+templ severityLegend() {
+	<ul class="legend">
+		<li class="s-crit">Critical</li>
+		<li class="s-high">High</li>
+		<li class="s-med">Medium</li>
+		<li class="s-low">Low</li>
+	</ul>
+}
+
+templ navItem(href, name, label string) {
+	<a
+		href={ templ.SafeURL(href) }
+		class={ navClass(ctx, href) }
+		if navClass(ctx, href) != "" {
+			aria-current="page"
+		}
+	>
+		@icon(name)
+		<span>{ label }</span>
+	</a>
+}
+
+templ icon(name string) {
+	<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href={ "#i-" + name }></use></svg>
+}
+
+// svgDefs holds the icons and gradients the page refers to by id.
+templ svgDefs() {
+	<svg class="defs" width="0" height="0" aria-hidden="true">
+		<defs>
+			<linearGradient id="grad-accent" x1="0" y1="0" x2="1" y2="1"><stop class="g-from" offset="0"></stop><stop class="g-to" offset="1"></stop></linearGradient>
+			for _, c := range []string{"s-accent", "s-crit", "s-high", "s-ok", "s-muted"} {
+				<linearGradient id={ "wash-" + c } class={ c } x1="0" y1="0" x2="0" y2="1"><stop class="w-from" offset="0"></stop><stop class="w-to" offset="1"></stop></linearGradient>
+			}
+			<symbol id="i-logo" viewBox="0 0 24 24"><path d="M12 2.5 4 5.6v5.6c0 5 3.3 8.8 8 10.3 4.7-1.5 8-5.3 8-10.300V5.600z"></path><path d="m8.2 12 2.7 2.7 5-5.4"></path></symbol>
+			<symbol id="i-dashboard" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="10" rx="1.5"></rect><rect x="13" y="3" width="8" height="6" rx="1.5"></rect><rect x="13" y="11" width="8" height="10" rx="1.5"></rect><rect x="3" y="15" width="8" height="6" rx="1.5"></rect></symbol>
+			<symbol id="i-assets" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></symbol>
+			<symbol id="i-checks" viewBox="0 0 24 24"><path d="m3 6 1.5 1.500L7.5 4.500M3 12.5 4.5 14l3-3M3 19l1.5 1.5 3-3M11 6h10M11 12.500h10M11 19h10"></path></symbol>
+			<symbol id="i-controls" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect></symbol>
+			<symbol id="i-vulns" viewBox="0 0 24 24"><rect x="7" y="8" width="10" height="12" rx="5"></rect><path d="M9 8a3 3 0 0 1 6 0M3 13h4M17 13h4M4 7l3.5 2.500M20 7l-3.5 2.500M4 20l3.5-3M20 20l-3.5-3M12 12v8"></path></symbol>
+			<symbol id="i-priority" viewBox="0 0 24 24"><path d="M12 3s6 4.5 6 10.500a6 6 0 0 1-12 0c0-2.5 1.5-4 2.5-5 .3 2 1.3 3 2 3C11.5 9 11 6 12 3z"></path></symbol>
+			<symbol id="i-risk" viewBox="0 0 24 24"><path d="M12 3v18M7 21h10M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"></path></symbol>
+			<symbol id="i-inventory" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m16.5 16.5 4.5 4.5"></path></symbol>
+			<symbol id="i-audit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3.5 2"></path></symbol>
+			<symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"></path><circle cx="16" cy="7" r="2.5"></circle><circle cx="8" cy="17" r="2.5"></circle></symbol>
+		</defs>
+	</svg>
+}
+
+func assetParts(r db.ListAssetsByKindRow) []part {
+	n := func(v *int32) int32 {
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	return severityParts(n(r.FailCritical), n(r.FailHigh), n(r.FailMedium), n(r.FailLow))
+}
+
+// mostFailed is the largest number of failed checks in the list, the full width of its bars.
+func mostFailed(rows []db.ListAssetsByKindRow) (most int32) {
+	for _, r := range rows {
+		most = max(most, total(assetParts(r)))
+	}
+	return most
+}
+
+func resultParts(v assetView) []part {
+	href := func(status string) string { return fmt.Sprintf("/assets/%d?tab=results&status=%s", v.Asset.ID, status) }
+	return []part{
+		{Name: "Pass", Class: "c-ok", N: v.Scan.Pass, Href: href("Pass")},
+		{Name: "Fail", Class: "c-crit", N: v.Scan.Fail, Href: href("Fail")},
+		{Name: "Error", Class: "c-high", N: v.Scan.Error, Href: href("Error")},
+		{Name: "Manual", Class: "c-muted", N: v.Scan.Manual, Href: href("Manual")},
+	}
+}
+
+templ epssMeter(p *float64) {
+	if p != nil {
+		@meter("c-accent", *p, 1)
+	}
+}

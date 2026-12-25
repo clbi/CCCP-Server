@@ -27,18 +27,27 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 			<h1>Dashboard</h1>
 			@rangeNav("/?", v.Range)
 		</div>
-		<section class="tiles">
-			@tileLink("Machines", fmt.Sprint(v.Now.Assets), "", "/assets")
-			@tile("Reported in the last 7 days", fmt.Sprintf("%d / %d", v.Now.Scanned7d, v.Now.Assets), "")
-			@tile("Average weighted score", avgScore(v.Now.AvgWeightedScore), "")
-			@tile("Machines with critical failures", fmt.Sprint(v.Now.AssetsWithCritical), sevClass("Critical", v.Now.AssetsWithCritical))
-			@tile("Machines with high failures", fmt.Sprint(v.Now.AssetsWithHigh), sevClass("High", v.Now.AssetsWithHigh))
-			@tile("New failures, 7 days", fmt.Sprint(v.Changes.NewFailures), "")
-			@tile("Fixed, 7 days", fmt.Sprint(v.Changes.Fixed), "")
-			@tileLink("Patch now", fmt.Sprint(v.Buckets["patch-now"]), "tile-patch-now", "/priority?bucket=patch-now")
-			@tileLink("High priority", fmt.Sprint(v.Buckets["high"]), "tile-high", "/priority?bucket=high")
-			@tileLink("Machines with known exploited CVEs", fmt.Sprint(v.Vulns.AssetsWithKev), sevClass("Critical", v.Vulns.AssetsWithKev), "/vulnerabilities?kev=1")
-			@tileLink("Machines with critical CVEs", fmt.Sprint(v.Vulns.AssetsWithCritical), sevClass("High", v.Vulns.AssetsWithCritical), "/vulnerabilities")
+		<section class="hero">
+			<div class="card hero-score">
+				<h2>Security score</h2>
+				@gauge("Average weighted score", v.Now.AvgWeightedScore)
+				if text, class := scoreChange(v.Trend); text != "" {
+					<p class={ "hero-delta", class }>{ text }</p>
+				}
+			</div>
+			<div class="card">
+				<h2>What to patch first <a class="small" href="/priority">priority list</a></h2>
+				@breakdown("Machines by priority", bucketParts(v.Buckets))
+			</div>
+			<div class="card">
+				<h2>Failing checks by severity</h2>
+				@breakdown("Failing checks on all machines", severityParts(v.Now.FailCritical, v.Now.FailHigh, v.Now.FailMedium, v.Now.FailLow))
+			</div>
+		</section>
+		<section class="kpis">
+			for _, k := range fleetKPIs(v) {
+				@kpiTile(k)
+			}
 		</section>
 		<div class="grid2">
 			<section class="card">
@@ -46,10 +55,46 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 				@lineChart(chartOpts{Label: "Average weighted score over time", Min: ptr(0), Max: ptr(100), Since: today().AddDate(0, 0, -v.Range), Until: today()}, fleetScoreSeries(v.Trend))
 			</section>
 			<section class="card">
-				<h2>Machines with critical and high failures</h2>
-				@lineChart(chartOpts{Label: "Machines with critical and high failures over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, fleetFailSeries(v.Trend)...)
+				<h2>Failing checks on all machines</h2>
+				@lineChart(chartOpts{Label: "Failing checks on all machines by severity over time", Min: ptr(0), Integer: true, Stacked: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, fleetSeveritySeries(v.Trend)...)
+			</section>
+			<section class="card">
+				<div class="bar">
+					<h2>New failures and fixes</h2>
+					<span class="muted small">last 7 days: { fmt.Sprint(v.Changes.NewFailures) } new, { fmt.Sprint(v.Changes.Fixed) } fixed</span>
+				</div>
+				@changesChart(v.Periods, changeUnit(v.Range), today().AddDate(0, 0, -v.Range), today())
+			</section>
+			<section class="card">
+				<h2>Machines by score</h2>
+				@columnChart("Number of machines per ten points of weighted score", "Score", "Machines", scoreColumns(v.Scores))
+			</section>
+			<section class="card">
+				<h2>Average score by platform</h2>
+				if len(v.Platforms) == 0 {
+					<p class="muted small chart-empty">No scores yet.</p>
+				}
+				<ul class="hbars">
+					for _, p := range v.Platforms {
+						<li>
+							<span class="hbar-name">{ p.Platform } <span class="muted small">{ fmt.Sprintf("%d scanned, %d with critical failures", p.Assets, p.AssetsWithCritical) }</span></span>
+							@meter("c-accent", p.AvgWeightedScore, 100)
+							<strong>{ score(&p.AvgWeightedScore) }</strong>
+						</li>
+					}
+				</ul>
+			</section>
+			<section class="card">
+				<h2>Vulnerabilities by severity <a class="small" href="/vulnerabilities">all vulnerabilities</a></h2>
+				@breakdown("Vulnerabilities", vulnSeverityParts(v.VulnSevs))
 			</section>
 		</div>
+		if len(v.Controls) > 0 {
+			<section class="card top-gap">
+				<h2>ISO 27002 controls <a class="small" href="/controls">all controls</a></h2>
+				@controlHeat(v.Controls)
+			</section>
+		}
 		<div class="grid2">
 			<section>
 				<h2>Most failed checks <a class="small" href="/checks">all checks</a></h2>
@@ -64,7 +109,7 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 									<tr>
 										<td><span class={ "sev", "sev-" + sevName(c.SevRank) }>{ sevName(c.SevRank) }</span></td>
 										<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.CheckID)) }>{ c.Title }</a> <span class="muted small">{ c.CheckID }</span></td>
-										<td class="num">{ fmt.Sprintf("%d / %d", c.Failing, c.Assessed) }</td>
+										<td class="num with-meter">{ fmt.Sprintf("%d / %d", c.Failing, c.Assessed) }@meter("c-crit", float64(c.Failing), float64(c.Assessed))</td>
 										<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
 									</tr>
 								}
@@ -85,7 +130,7 @@ templ dashboardPage(user *auth.User, v dashboardView) {
 								for _, c := range v.WorstCtrls {
 									<tr>
 										<td><a href={ templ.SafeURL("/controls/" + url.PathEscape(c.ControlID)) }>{ c.ControlID }</a> { c.Title }</td>
-										<td class="num">{ fmt.Sprint(c.Failing) }</td>
+										<td class="num with-meter">{ fmt.Sprint(c.Failing) }@meter("c-crit", float64(c.Failing), float64(c.Failing+c.Compliant))</td>
 										<td class="num">{ fmt.Sprint(c.Compliant) }</td>
 										<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
 									</tr>
@@ -138,10 +183,28 @@ templ checksPage(user *auth.User, q string, rows []db.ListChecksOverviewRow) {
 				hx-trigger="input changed delay:300ms, search"
 				hx-target="#check-rows"
 				hx-select="#check-rows"
+				hx-select-oob="#check-chart"
 				hx-swap="outerHTML"
 				hx-push-url="true"
 			/>
 		</div>
+		if cats := failingByCategory(rows); len(cats) > 0 {
+			<section id="check-chart" class="card gap-below">
+				<h2>Failing results by category</h2>
+				<ul class="hbars wide">
+					for _, c := range cats {
+						<li>
+							<span class="hbar-name">{ c.Name }</span>
+							@segBarOf(c.Name, c.Parts, cats[0].N)
+							<strong>{ fmt.Sprint(c.N) }</strong>
+						</li>
+					}
+				</ul>
+				@severityLegend()
+			</section>
+		} else {
+			<section id="check-chart"></section>
+		}
 		<div id="check-rows" class="table-wrap">
 			if len(rows) == 0 {
 				<p class="muted">No checks yet. They appear when the first scan report arrives.</p>
@@ -158,7 +221,7 @@ templ checksPage(user *auth.User, q string, rows []db.ListChecksOverviewRow) {
 								</td>
 								<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.ID)) }>{ c.Title }</a> <div class="muted small">{ c.ID }</div></td>
 								<td class="small">{ c.Category }</td>
-								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
+								<td class={ "num", "with-meter", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }@meter("c-crit", float64(c.Failing), float64(c.Failing+c.Passing+c.Errors))</td>
 								<td class="num">{ fmt.Sprint(c.Passing) }</td>
 								<td class="num">{ fmt.Sprint(c.Errors) }</td>
 								<td class="small">
@@ -217,7 +280,7 @@ templ checkPage(user *auth.User, v checkView) {
 				<h2>Machines passing and failing</h2>
 				@rangeNav("/checks/"+url.PathEscape(v.Check.ID)+"?", v.Range)
 			</div>
-			@lineChart(chartOpts{Label: "Machines passing and failing this check over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, checkSeries(v.Trend)...)
+			@lineChart(chartOpts{Label: "Machines passing and failing this check over time", Min: ptr(0), Integer: true, Stacked: true, Wide: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, checkSeries(v.Trend)...)
 		</section>
 		<h2>Machines</h2>
 		<div class="filters">
@@ -288,6 +351,10 @@ templ controlsPage(user *auth.User, rows []db.ControlsNowRow) {
 		if len(rows) == 0 {
 			<p class="muted">No controls yet. They appear when the first scan report arrives.</p>
 		} else {
+			<section class="card gap-below">
+				<h2>Machines failing each control</h2>
+				@controlHeat(rows)
+			</section>
 			<div class="table-wrap">
 				<table>
 					<thead><tr><th>Control</th><th>Theme</th><th class="num">Machines compliant</th><th class="num">Machines failing</th><th class="num">Compliant</th><th class="num">{ fmt.Sprintf("Failing vs %d days ago", compareDays) }</th></tr></thead>
@@ -298,7 +365,7 @@ templ controlsPage(user *auth.User, rows []db.ControlsNowRow) {
 								<td class="small">{ c.Theme }</td>
 								<td class="num">{ fmt.Sprint(c.Compliant) }</td>
 								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
-								<td class="num">{ pct(c.Compliant, c.Compliant+c.Failing) }</td>
+								<td class="num with-meter">{ pct(c.Compliant, c.Compliant+c.Failing) }@meter("c-ok", float64(c.Compliant), float64(c.Compliant+c.Failing))</td>
 								<td class={ "num", deltaClass(c.Failing, c.FailingBefore) }>{ delta(c.Failing, c.FailingBefore) }</td>
 							</tr>
 						}
@@ -328,7 +395,7 @@ templ controlPage(user *auth.User, v controlView) {
 				<h2>Machines compliant and failing</h2>
 				@rangeNav("/controls/"+url.PathEscape(v.ID)+"?", v.Range)
 			</div>
-			@lineChart(chartOpts{Label: "Machines compliant with and failing this control over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, controlSeries(v.Trend)...)
+			@lineChart(chartOpts{Label: "Machines compliant with and failing this control over time", Min: ptr(0), Integer: true, Stacked: true, Wide: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, controlSeries(v.Trend)...)
 		</section>
 		<h2>Checks</h2>
 		if len(v.Checks) == 0 {
@@ -347,7 +414,7 @@ templ controlPage(user *auth.User, v controlView) {
 								</td>
 								<td><a href={ templ.SafeURL("/checks/" + url.PathEscape(c.ID)) }>{ c.Title }</a> <span class="muted small">{ c.ID }</span></td>
 								<td class="small">{ c.Category }</td>
-								<td class={ "num", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }</td>
+								<td class={ "num", "with-meter", failClass(c.Failing) }>{ fmt.Sprint(c.Failing) }@meter("c-crit", float64(c.Failing), float64(c.Failing+c.Passing))</td>
 								<td class="num">{ fmt.Sprint(c.Passing) }</td>
 							</tr>
 						}
@@ -362,14 +429,14 @@ templ assetTrend(v assetView) {
 	<section class="grid2 trend">
 		<div class="card">
 			<div class="bar">
-				<h2>Weighted score</h2>
+				<h2>Weighted score over time</h2>
 				@rangeNav(fmt.Sprintf("/assets/%d?tab=%s&", v.Asset.ID, url.QueryEscape(v.Tab)), v.Range)
 			</div>
 			@lineChart(chartOpts{Label: "Weighted score over time", Min: ptr(0), Max: ptr(100), Since: today().AddDate(0, 0, -v.Range), Until: today()}, assetScoreSeries(v.Trend))
 		</div>
 		<div class="card">
-			<h2>Failed checks by severity</h2>
-			@lineChart(chartOpts{Label: "Failed checks by severity over time", Min: ptr(0), Integer: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, assetFailSeries(v.Trend)...)
+			<h2>Failed checks over time</h2>
+			@lineChart(chartOpts{Label: "Failed checks by severity over time", Min: ptr(0), Integer: true, Stacked: true, Since: today().AddDate(0, 0, -v.Range), Until: today()}, assetFailSeries(v.Trend)...)
 		</div>
 	</section>
 }
